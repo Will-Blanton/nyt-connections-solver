@@ -1,6 +1,11 @@
 {
-  "release": "Linguabase 1.1 and Princeton WordNet 3.0",
+  "release": "Linguabase 1.1, Princeton WordNet 3.0 and CMUdict 0.7a",
   "files": [
+    {
+      "path": "data/nltk_data/corpora/cmudict.zip",
+      "url": "https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/corpora/cmudict.zip",
+      "sha256": "d07cca47fd72ad32ea9d8ad1219f85301eeaf4568f8b6b73747506a71fb5afd6"
+    },
     {
       "path": "data/linguabase/v1_1/vocabulary.core.tsv.gz",
       "url": "https://huggingface.co/datasets/linguabase/linguabase/resolve/main/vocabulary/vocabulary.core.tsv.gz",

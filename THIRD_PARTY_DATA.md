@@ -38,6 +38,14 @@ Earlier graph experiments remain in an ignored local archive, including their
 source notices. Their Wiktionary, wordfreq and model-generated outputs are not
 inputs to the current graph. Downloaded historical data remains local.
 
+## CMU Pronouncing Dictionary
+
+The graph uses the NLTK-distributed CMU Pronouncing Dictionary 0.7a. Credit:
+**Carnegie Mellon University and CMUdict contributors**. The corpus archive
+contains the copyright notice, conditions, acknowledgements and disclaimer;
+retain them if redistributing source or derived data as required by its license.
+Source: <https://www.speech.cs.cmu.edu/cgi-bin/cmudict>.
+
 The solver's separate optional Wiktionary features use English Wiktionary
 contributors' content extracted by Tatu Ylönen and Wiktextract contributors:
 <https://en.wiktionary.org/wiki/Wiktionary:Copyrights>,

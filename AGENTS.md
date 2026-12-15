@@ -9,9 +9,9 @@
   Their scripts, tests, notes and manifest are recoverable from the ignored
   `data/archive/graph-experiments-20261215.tar.gz`. Active ingestion lives in
   `graph/`; see `graph/README.md` and the pinned inputs in `graph/sources.json`.
-- The graph uses Linguabase core vocabulary, core category memberships and
-  explicit WordNet links. Do not add LLM inference to ingestion. Wiktionary
-  ingestion is deferred.
+- The graph uses Linguabase core vocabulary, core category memberships,
+  explicit WordNet links and CMUdict pronunciation pools. Do not add LLM
+  inference to ingestion. Wiktionary ingestion is deferred.
 - Build to a fresh local artifact path. Loading requires an empty graph;
   `--replace` backs up and replaces only the exact named database.
 - Do not change the graph schema, relation-family identities or other agreed

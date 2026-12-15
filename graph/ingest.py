@@ -33,8 +33,11 @@ def main():
         import nltk
         nltk.data.path[:] = [str(ROOT / 'data/nltk_data')]
         from nltk.corpus import wordnet
+        from nltk.corpus.reader import CMUDictCorpusReader
+        from nltk.data import ZipFilePathPointer
         wordnet.ensure_loaded()
-        report = build(artifact, local(args.sources), wordnet)
+        cmu = CMUDictCorpusReader(ZipFilePathPointer(str(ROOT / 'data/nltk_data/corpora/cmudict.zip'), 'cmudict/'), ['cmudict'])
+        report = build(artifact, local(args.sources), wordnet, cmu.entries())
     else:
         if not artifact.is_file():
             raise FileNotFoundError(artifact)

@@ -1,7 +1,8 @@
 # Lexical graph ingestion
 
 The graph uses Linguabase 1.1's English core vocabulary and core category
-memberships, plus explicit Princeton WordNet 3.0 relationships. It contains
+memberships, explicit Princeton WordNet 3.0 relationships and CMUdict 0.7a
+pronunciations. It contains
 reusable written forms and relation pools, independent of historical puzzles.
 The reference inventory is [`notes/connections-categories.md`](../notes/connections-categories.md).
 
@@ -12,9 +13,9 @@ one terminal. From the repository root, use the default development environment:
 
 ```console
 nix develop -c uv run python graph/fetch.py
-nix develop -c uv run python graph/ingest.py build --artifact data/lexical-graph/core-v2.sqlite
-nix develop -c uv run python graph/ingest.py load --artifact data/lexical-graph/core-v2.sqlite --database connections
-nix develop -c uv run python graph/ingest.py verify --artifact data/lexical-graph/core-v2.sqlite --database connections
+nix develop -c uv run python graph/ingest.py build --artifact data/lexical-graph/core-sound-v1.sqlite
+nix develop -c uv run python graph/ingest.py load --artifact data/lexical-graph/core-sound-v1.sqlite --database connections
+nix develop -c uv run python graph/ingest.py verify --artifact data/lexical-graph/core-sound-v1.sqlite --database connections
 ```
 
 Fetching is explicit and verifies the hashes in `sources.json`. Existing files
@@ -63,6 +64,9 @@ evidence; `relation_type` describes semantics.
 | `phrase_right_context` | Core forms completing an attested core phrase `___ context`. |
 | `anagram` | Alphabetic single forms with the same case-insensitive letter multiset, requiring two spellings distinct beyond case. |
 | `orthographic_pattern` | Literal palindromes of length >1, or forms containing two consecutive doubled-letter pairs. |
+| `homophone` | Forms sharing a complete CMUdict pronunciation, ignoring stress. |
+| `rhyme` | Forms sharing the phoneme suffix from the last primary-stressed vowel, or last secondary-stressed vowel when no primary exists; stress marks are ignored in the shared suffix. |
+| `alliteration` | Forms sharing the same initial consonant phoneme. Vowel onsets are excluded. |
 
 This covers the recorded foundational synonym, taxonomy, part/whole, attribute,
 polysemy, category/named-set, phrase-completion, anagram and spelling mechanisms
@@ -70,8 +74,7 @@ where these sources supply them. Category pools can combine roles: their labels
 are retained rather than guessed to mean hyponymy or meronymy. Source assertions
 are accepted without LLM filtering, quality scores or a familiarity cutoff.
 
-Homophony, rhyme and stress require pronunciation data; distinguishing homonymy
-from polysemy requires etymology. Colligation requires grammatical constructions.
+Distinguishing homonymy from polysemy requires etymology. Colligation requires grammatical constructions.
 These are not inferred from spelling or broad association. Letter-edit and
 substring-to-semantic compositions are deferred derived layers. Wiktionary,
 other Linguabase tables and model inference are outside this population.
@@ -94,6 +97,16 @@ Category lists use the source's comma separators. Embedded commas are ambiguous
 in the TSV; whole-field vocabulary matches are retained intact, while other
 lists are split literally and unmatched tokens excluded. Empty core membership
 does not fall back to the broad `members` field.
+
+Pronunciations are matched case-insensitively against core single-token alphabetic
+forms; different capitalizations remain separate vertices. Only dictionary
+entries are used: no word or phrase pronunciation is guessed. Every qualifying
+pronunciation can place a form in a pool; stress-marked ARPAbet variants supporting
+each membership are stored in `pronunciation:cmudict:...` edge tags alongside
+the source URL. Rhyme pools can include homophones. Alliteration is deliberately
+broad (one initial consonant), which can produce large pools and ambiguous readings.
+Multiple pronunciations or senses can make an otherwise surprising match valid
+only in a particular reading. No dialect-specific assertions are made.
 
 The physical [schema](../notes/synthetic-graph-schema.md) is unchanged. IDs are
 deterministic UUIDs. Memberships retain source URLs, versioned sense keys where

@@ -8,6 +8,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'graph'))
 from build import Artifact, category_members, normalize, phrases_and_spelling, wordnet
 from arcade import database_name, stable_id, validate_artifact
+from pronunciation import sound_pools
 
 
 class Sense:
@@ -157,4 +158,34 @@ def test_artifact_validation_rejects_missing_source_membership(tmp_path):
     a.db.commit()
     with pytest.raises(ValueError):
         validate_artifact(tmp_path / 'artifact.sqlite')
+    a.db.close()
+
+
+def test_sound_pools_retain_witnesses_and_word_identity(tmp_path):
+    a = artifact(tmp_path, ['cat', 'Cat', 'bat', 'knew', 'new', 'knead', 'need', 'read', 'reed', 'vow', 'oil', 'ghost'])
+    entries = [('cat', ['K', 'AE1', 'T']), ('bat', ['B', 'AE1', 'T']),
+               ('knew', ['N', 'UW1']), ('new', ['N', 'UW1']),
+               ('knead', ['N', 'IY1', 'D']), ('need', ['N', 'IY1', 'D']),
+               ('read', ['R', 'IY1', 'D']), ('read', ['R', 'EH1', 'D']),
+               ('reed', ['R', 'IY1', 'D']), ('vow', ['V', 'AW1']), ('oil', ['OY1', 'L'])]
+    result = sound_pools(a, entries)
+    assert pools(a, 'rhyme')['cmudict:0.7a:AE-T'] == {'cat', 'Cat', 'bat'}
+    assert pools(a, 'homophone')['cmudict:0.7a:N-UW'] == {'new', 'knew'}
+    assert pools(a, 'alliteration')['cmudict:0.7a:N'] == {'new', 'knew', 'need', 'knead'}
+    assert all(not key.endswith(':OY') for key in pools(a, 'alliteration'))
+    assert result['matched_core_forms'] == 11
+    tags = json.loads(a.db.execute('''SELECT m.tags FROM memberships m JOIN relations r ON r.id=m.relation
+        WHERE r.family='rhyme' AND r.key='cmudict:0.7a:IY-D' AND m.text='read' ''').fetchone()[0])
+    assert 'pronunciation:cmudict:R-IY1-D' in tags
+    assert 'pronunciation:cmudict:R-EH1-D' not in tags
+    a.db.close()
+
+
+def test_rhyme_uses_last_primary_stress_then_secondary(tmp_path):
+    a = artifact(tmp_path, ['one', 'two', 'three', 'four'])
+    sound_pools(a, [('one', ['AA1', 'B', 'IY2']), ('two', ['AA1', 'B', 'IY2']),
+                    ('three', ['B', 'IY2']), ('four', ['D', 'IY2'])])
+    groups = pools(a, 'rhyme')
+    assert groups['cmudict:0.7a:AA-B-IY'] == {'one', 'two'}
+    assert groups['cmudict:0.7a:IY'] == {'three', 'four'}
     a.db.close()
