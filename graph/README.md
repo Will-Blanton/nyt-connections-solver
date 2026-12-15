@@ -1,0 +1,113 @@
+# Lexical graph ingestion
+
+The graph uses Linguabase 1.1's English core vocabulary and core category
+memberships, plus explicit Princeton WordNet 3.0 relationships. It contains
+reusable written forms and relation pools, independent of historical puzzles.
+The reference inventory is [`notes/connections-categories.md`](../notes/connections-categories.md).
+
+## Run
+
+Start the [repository-local ArcadeDB server](../infra/dev/arcadedb/README.md) in
+one terminal. From the repository root, use the default development environment:
+
+```console
+nix develop -c uv run python graph/fetch.py
+nix develop -c uv run python graph/ingest.py build --artifact data/lexical-graph/core-v2.sqlite
+nix develop -c uv run python graph/ingest.py load --artifact data/lexical-graph/core-v2.sqlite --database connections
+nix develop -c uv run python graph/ingest.py verify --artifact data/lexical-graph/core-v2.sqlite --database connections
+```
+
+Fetching is explicit and verifies the hashes in `sources.json`. Existing files
+are checked, never silently replaced. Building refuses an existing artifact
+path. Loading requires an empty database; to rebuild the exact named database,
+add `--replace`. That command validates the input artifact, creates an ArcadeDB
+backup, then drops and recreates that database. Backups remain under ignored
+`.local/arcadedb/backups/`. No other databases are changed by the loader.
+
+The SQLite file is a local import artifact for bounded memory, not another
+application database. JSON build/load reports sit alongside it. Graph writes
+use sequential batches with WAL enabled and fail on partial batch counts.
+An interrupted load requires rebuilding the target with `--replace`.
+
+## Relation vocabulary
+
+Members satisfy the predicate relative to the pivot in the relation key.
+WordNet keys identify the corpus version and source sense; lemma pointers
+additionally identify the target lemma. Source names belong in keys and
+evidence; `relation_type` describes semantics.
+
+| `relation_type` | Members of the pool |
+| --- | --- |
+| `synonym` | Explicit lemmas of one WordNet synset. |
+| `hyponym` | Lemmas of direct child synsets sharing a hypernym: co-hyponyms, allowing synonyms within each child sense. |
+| `instance_hyponym` | Lemmas of direct named instances of one class. |
+| `part_meronym` | Parts of a particular whole. |
+| `member_meronym` | Members of a particular collection. |
+| `substance_meronym` | Substances constituting a particular whole. |
+| `part_holonym` | Wholes containing a particular part. |
+| `member_holonym` | Collections containing a particular member. |
+| `substance_holonym` | Wholes containing a particular substance. |
+| `adjective_similarity` | One head adjective synset and its direct satellites. |
+| `attribute` | Adjective senses linked to the same noun attribute. |
+| `antonym` | Lemmas explicitly opposite the same particular lemma and sense. |
+| `pertainym` | Lemmas with a direct pertains-to pointer to the same target lemma. |
+| `derivational_relation` | Lemmas with a direct derivational pointer to the same target lemma. |
+| `entailment` | Verb senses that directly entail the same target event. |
+| `causation` | Verb senses that directly cause the same target event. |
+| `topic_domain` | Senses assigned to the same WordNet subject domain. |
+| `region_domain` | Senses assigned to the same WordNet regional domain. |
+| `usage_domain` | Senses assigned to the same WordNet usage domain. |
+| `polysemy` | Alternative lemmas across multiple senses of a written pivot, excluding the pivot. At least two senses must contribute indexed alternatives. |
+| `category` | Linguabase `members_core`, restricted to the core vocabulary, retaining the source category label. |
+| `phrase_left_context` | Core forms completing an attested core phrase `context ___`. |
+| `phrase_right_context` | Core forms completing an attested core phrase `___ context`. |
+| `anagram` | Alphabetic single forms with the same case-insensitive letter multiset, requiring two spellings distinct beyond case. |
+| `orthographic_pattern` | Literal palindromes of length >1, or forms containing two consecutive doubled-letter pairs. |
+
+This covers the recorded foundational synonym, taxonomy, part/whole, attribute,
+polysemy, category/named-set, phrase-completion, anagram and spelling mechanisms
+where these sources supply them. Category pools can combine roles: their labels
+are retained rather than guessed to mean hyponymy or meronymy. Source assertions
+are accepted without LLM filtering, quality scores or a familiarity cutoff.
+
+Homophony, rhyme and stress require pronunciation data; distinguishing homonymy
+from polysemy requires etymology. Colligation requires grammatical constructions.
+These are not inferred from spelling or broad association. Letter-edit and
+substring-to-semantic compositions are deferred derived layers. Wiktionary,
+other Linguabase tables and model inference are outside this population.
+
+## Identity and verification
+
+Identity uses NFC and trims surrounding whitespace, preserving case,
+punctuation and interior spacing. WordNet lemmas match exactly after underscores
+become spaces; stemming and case folding do not assign additional senses.
+Every word comes from the core list. Phrase fixed contexts need not themselves
+be graph words; the complete phrase and variable member must be in core. All
+space boundaries in phrases are considered.
+
+Every pool has at least two distinct forms. Two- and three-member pools remain
+available as distractors; four or more is eligibility, not a quality guarantee.
+There is no maximum pool size or taxonomic closure. Polysemy pools deliberately
+combine different readings of a pivot.
+
+Category lists use the source's comma separators. Embedded commas are ambiguous
+in the TSV; whole-field vocabulary matches are retained intact, while other
+lists are split literally and unmatched tokens excluded. Empty core membership
+does not fall back to the broad `members` field.
+
+The physical [schema](../notes/synthetic-graph-schema.md) is unchanged. IDs are
+deterministic UUIDs. Memberships retain source URLs, versioned sense keys where
+available, and source/extraction tags. Build reports record input, pipeline and
+schema hashes. Verification checks counts, identities, labels, every vertex's
+traversal degree, and every outgoing edge's endpoints and evidence.
+
+```console
+nix develop -c uv run --with pytest python -m pytest -q --basetemp data/.pytest-lexical-graph tests/test_lexical_graph.py
+```
+
+Earlier graph scripts, tests and notes were archived locally on 2026-12-15 at
+`data/archive/graph-experiments-20261215.tar.gz`. Downloaded sources and generated
+results remain ignored. Solver/training code and its tracked reports are separate.
+
+Future puzzle sampling requires four distinct `relation_type` values; sampling
+and constraint solving are not implemented by this ingestion pipeline.

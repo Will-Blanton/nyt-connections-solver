@@ -1,0 +1,259 @@
+"""Build source-derived lexical pools in a disk-backed import artifact."""
+from __future__ import annotations
+
+import csv
+import gzip
+import hashlib
+import json
+import re
+import sqlite3
+import unicodedata
+from collections import defaultdict
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+LINGUABASE_URL = 'https://huggingface.co/datasets/linguabase/linguabase'
+WORDNET_URL = 'https://wordnet.princeton.edu/'
+
+
+def normalize(text):
+    return unicodedata.normalize('NFC', text.strip())
+
+
+def checksum(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+class Artifact:
+    def __init__(self, path):
+        if path.exists():
+            raise FileExistsError(f'Use a fresh artifact path: {path}')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(path)
+        self.db.executescript('''
+            PRAGMA journal_mode=WAL;
+            PRAGMA cache_size=-32768;
+            CREATE TABLE forms(text TEXT PRIMARY KEY, rid TEXT) WITHOUT ROWID;
+            CREATE TABLE relations(id INTEGER PRIMARY KEY, family TEXT NOT NULL,
+                key TEXT NOT NULL, label TEXT NOT NULL, rid TEXT,
+                UNIQUE(family,key));
+            CREATE TABLE memberships(relation INTEGER NOT NULL, text TEXT NOT NULL,
+                senses TEXT NOT NULL, tags TEXT NOT NULL, url TEXT NOT NULL,
+                PRIMARY KEY(relation,text)) WITHOUT ROWID;
+            CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        ''')
+        self.forms = set()
+
+    def add(self, family, key, label, members, *, url, tag):
+        # members maps written forms to supporting source senses, where present.
+        members = {text: senses for text, senses in members.items() if text in self.forms}
+        if len(members) < 2:
+            return
+        row = self.db.execute('''INSERT INTO relations(family,key,label) VALUES(?,?,?)
+            ON CONFLICT(family,key) DO UPDATE SET label=excluded.label RETURNING id''',
+            (family, key, label)).fetchone()
+        for text, senses in members.items():
+            old = self.db.execute('SELECT senses,tags FROM memberships WHERE relation=? AND text=?',
+                                  (row[0], text)).fetchone()
+            tags = {tag}
+            senses = set(senses)
+            if old:
+                senses.update(json.loads(old[0]))
+                tags.update(json.loads(old[1]))
+            self.db.execute('INSERT OR REPLACE INTO memberships VALUES(?,?,?,?,?)',
+                            (row[0], text, json.dumps(sorted(senses)), json.dumps(sorted(tags)), url))
+
+    def summary(self):
+        return {
+            'forms': self.db.execute('SELECT count(*) FROM forms').fetchone()[0],
+            'memberships': self.db.execute('SELECT count(*) FROM memberships').fetchone()[0],
+            'families': {family: {'relations': n, 'memberships': edges, 'eligible_ge4': eligible}
+                for family, n, edges, eligible in self.db.execute('''
+                SELECT family,count(*),sum(degree),sum(degree>=4) FROM (
+                    SELECT r.family,count(*) degree FROM relations r
+                    JOIN memberships m ON m.relation=r.id GROUP BY r.id) GROUP BY family''')},
+        }
+
+
+def vocabulary(artifact, path):
+    with gzip.open(path, 'rt', encoding='utf-8', newline='') as stream:
+        for row in csv.DictReader(stream, delimiter='\t'):
+            text = normalize(row['word'])
+            if text and row['in_core'].lower() == 'true':
+                artifact.forms.add(text)
+    artifact.db.executemany('INSERT INTO forms(text) VALUES(?)', ((w,) for w in sorted(artifact.forms)))
+    artifact.db.commit()
+
+
+def category_members(raw, forms):
+    """Parse literal comma lists, preserving a whole known comma-bearing form."""
+    if raw.strip() in {'', '-'}:
+        return [], False
+    chunks = [normalize(x) for x in raw.split(',')]
+    # Recognize punctuation-bearing entries only when the whole field is one
+    # known form. General comma-list ambiguity cannot be resolved from this TSV.
+    if normalize(raw) in forms:
+        return [normalize(raw)], len(chunks) > 1
+    return list(dict.fromkeys(w for w in chunks if w in forms)), False
+
+
+def categories(artifact, path):
+    rows = missing = ambiguous = 0
+    with gzip.open(path, 'rt', encoding='utf-8', newline='') as stream:
+        for row in csv.DictReader(stream, delimiter='\t'):
+            rows += 1
+            members, ambiguity = category_members(row['members_core'], artifact.forms)
+            ambiguous += ambiguity
+            missing += row['members_core'].strip() in {'', '-'}
+            artifact.add('category', 'linguabase:1.1:' + row['category'], row['category'],
+                         {w: [] for w in members}, url=LINGUABASE_URL, tag='source:members_core')
+    artifact.db.commit()
+    return {'rows': rows, 'empty_core_lists': missing, 'whole_field_comma_forms': ambiguous,
+            'parsing': 'Literal comma separation, except whole fields matching a vocabulary form; unmatched members excluded. Commas embedded within longer lists remain ambiguous.'}
+
+
+def wordnet(artifact, wn):
+    version = wn.get_version()
+    key = lambda s: f'wordnet:{version}:{s.name()}'
+    # Only explicitly written English lemma forms are matched. No stemming or
+    # case folding: these would assert senses for distinct forms without evidence.
+    def members(senses):
+        found = defaultdict(set)
+        for sense in senses:
+            for lemma in sense.lemma_names():
+                text = normalize(lemma.replace('_', ' '))
+                if text in artifact.forms:
+                    found[text].add(key(sense))
+        return found
+
+    def add(family, pivot, senses, label=None):
+        descriptions = {
+            'synonym': 'Synonyms', 'hyponym': 'Hyponyms', 'instance_hyponym': 'Named instances',
+            'part_meronym': 'Parts', 'member_meronym': 'Members', 'substance_meronym': 'Substances',
+            'part_holonym': 'Wholes containing this part', 'member_holonym': 'Collections containing this member',
+            'substance_holonym': 'Wholes containing this substance', 'attribute': 'Adjective values',
+            'adjective_similarity': 'Similar adjectives', 'entailment': 'Verbs entailing',
+            'causation': 'Verbs causing', 'topic_domain': 'Terms in topic',
+            'region_domain': 'Terms used in region', 'usage_domain': 'Terms in usage domain',
+        }
+        artifact.add(family, key(pivot), label or f'{descriptions[family]} — {pivot.lemma_names()[0].replace("_", " ")}: {pivot.definition()}',
+                     members(senses), url=WORDNET_URL, tag='source:wordnet_direct')
+
+    pivots = defaultdict(list)
+    inverse = defaultdict(list)
+    for index, synset in enumerate(wn.all_synsets()):
+        add('synonym', synset, [synset])
+        add('hyponym', synset, synset.hyponyms())
+        add('instance_hyponym', synset, synset.instance_hyponyms())
+        for name in ('part_meronym', 'member_meronym', 'substance_meronym',
+                     'part_holonym', 'member_holonym', 'substance_holonym'):
+            add(name, synset, getattr(synset, name + 's')())
+        if synset.pos() == 'a':
+            add('adjective_similarity', synset, [synset] + [s for s in synset.similar_tos() if s.pos() == 's'])
+        if synset.pos() == 'n':
+            add('attribute', synset, synset.attributes())
+        for family, targets in (
+            ('entailment', synset.entailments()), ('causation', synset.causes()),
+            ('topic_domain', synset.topic_domains()), ('region_domain', synset.region_domains()),
+            ('usage_domain', synset.usage_domains()),
+        ):
+            for target in targets:
+                inverse[family, target].append(synset)
+        for lemma in synset.lemmas():
+            text = normalize(lemma.name().replace('_', ' '))
+            if text in artifact.forms:
+                pivots[text].append(synset)
+            # Pools share a particular target lemma and sense, preserving the
+            # direction of each lexical pointer (e.g. antonyms of that lemma).
+            for family, linked in (('antonym', lemma.antonyms()),
+                                   ('pertainym', lemma.pertainyms()),
+                                   ('derivational_relation', lemma.derivationally_related_forms())):
+                for target in linked:
+                    inverse[family, target].append(lemma)
+        if index % 10000 == 0:
+            artifact.db.commit()
+            print(f'WordNet synsets processed: {index}', flush=True)
+    for (family, target), sources in inverse.items():
+        if hasattr(target, 'lemmas'):
+            add(family, target, sources)
+        else:
+            pool = defaultdict(set)
+            for source in sources:
+                text = normalize(source.name().replace('_', ' '))
+                pool[text].add(key(source.synset()))
+            target_text = target.name().replace('_', ' ')
+            artifact.add(family, key(target.synset()) + ':' + target.name(),
+                         f'{family.replace("_", " ")} of {target_text}: {target.synset().definition()}',
+                         pool, url=WORDNET_URL, tag='source:wordnet_lemma_pointer')
+    for text, senses in pivots.items():
+        if len({s.name() for s in senses}) > 1:
+            pool = members(senses)
+            pool.pop(text, None)
+            if len({sense for evidence in pool.values() for sense in evidence}) < 2:
+                continue
+            artifact.add('polysemy', f'wordnet:{version}:{text}', f'Meanings of {text}',
+                         pool, url=WORDNET_URL, tag='source:wordnet_senses')
+    artifact.db.commit()
+    return version
+
+
+def phrases_and_spelling(artifact):
+    phrases = defaultdict(dict)
+    anagrams = defaultdict(dict)
+    spelling = defaultdict(dict)
+    for text in sorted(artifact.forms):
+        words = text.split(' ')
+        if len(words) > 1 and all(words):
+            for i in range(1, len(words)):
+                left, right = ' '.join(words[:i]), ' '.join(words[i:])
+                if right in artifact.forms:
+                    phrases['phrase_left_context', left][right] = []
+                if left in artifact.forms:
+                    phrases['phrase_right_context', right][left] = []
+        # Anagrams preserve all characters except case; phrases and punctuation
+        # are excluded rather than silently stripped to manufacture word forms.
+        if text.isalpha():
+            folded = text.casefold()
+            anagrams[''.join(sorted(folded))][text] = []
+            if len(folded) > 1 and folded == folded[::-1]:
+                spelling['palindrome'][text] = []
+            if re.search(r'(.)\1(.)\2', folded):
+                spelling['consecutive_double_letters'][text] = []
+    for (family, context), pool in phrases.items():
+        label = f'{context} ___' if family == 'phrase_left_context' else f'___ {context}'
+        artifact.add(family, 'linguabase:1.1:' + context, label, pool,
+                     url=LINGUABASE_URL, tag='source:core_phrase')
+    for letters, pool in anagrams.items():
+        if len({w.casefold() for w in pool}) > 1:
+            artifact.add('anagram', letters, f'Anagrams of {letters}', pool,
+                         url=LINGUABASE_URL, tag='extraction:exact_letter_multiset')
+    for name, pool in spelling.items():
+        artifact.add('orthographic_pattern', name, name.replace('_', ' ').capitalize(), pool,
+                     url=LINGUABASE_URL, tag='extraction:literal_spelling')
+    artifact.db.commit()
+
+
+def build(path, source_dir, wn):
+    artifact = Artifact(path)
+    files = {name: source_dir / filename for name, filename in (
+        ('vocabulary', 'vocabulary.core.tsv.gz'), ('categories', 'categories.full.tsv.gz'))}
+    vocabulary(artifact, files['vocabulary'])
+    print(f'Core vocabulary: {len(artifact.forms)} forms', flush=True)
+    category_report = categories(artifact, files['categories'])
+    version = wordnet(artifact, wn)
+    phrases_and_spelling(artifact)
+    artifact.db.execute('CREATE INDEX membership_text ON memberships(text)')
+    report = artifact.summary() | {'wordnet_version': version, 'categories': category_report,
+        'sources': {name: {'path': str(p.relative_to(ROOT)), 'sha256': checksum(p)} for name, p in files.items()},
+        'wordnet_sha256': checksum(ROOT / 'data/nltk_data/corpora/wordnet.zip'),
+        'pipeline_sha256': {p.name: checksum(p) for p in sorted((ROOT / 'graph').glob('*.py'))},
+        'schema_sha256': {p.name: checksum(p) for p in sorted((ROOT / 'schema/arcadedb').glob('*.sql'))},
+        'identity': 'NFC, trim, English, case-sensitive; exact WordNet lemma match; minimum two distinct forms per relation',
+        'scope': 'Linguabase core vocabulary and core category members; direct WordNet semantic and lexical pointers; phrase contexts and exact anagrams. No model inference.'}
+    artifact.db.execute('INSERT INTO metadata VALUES(?,?)', ('build', json.dumps(report)))
+    artifact.db.commit()
+    artifact.db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+    artifact.db.close()
+    path.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')
+    return report

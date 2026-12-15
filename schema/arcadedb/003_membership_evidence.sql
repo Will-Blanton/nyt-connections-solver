@@ -1,0 +1,3 @@
+CREATE PROPERTY RelationMembership.sense_keys IF NOT EXISTS LIST OF STRING;
+CREATE PROPERTY RelationMembership.source_urls IF NOT EXISTS LIST OF STRING;
+CREATE PROPERTY RelationMembership.tags IF NOT EXISTS LIST OF STRING;

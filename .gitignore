@@ -23,3 +23,6 @@ weights/
 # direnv
 .direnv/
 .envrc
+
+# Local development services
+/.local/

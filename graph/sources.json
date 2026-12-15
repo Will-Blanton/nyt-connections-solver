@@ -1,0 +1,20 @@
+{
+  "release": "Linguabase 1.1 and Princeton WordNet 3.0",
+  "files": [
+    {
+      "path": "data/linguabase/v1_1/vocabulary.core.tsv.gz",
+      "url": "https://huggingface.co/datasets/linguabase/linguabase/resolve/main/vocabulary/vocabulary.core.tsv.gz",
+      "sha256": "c1a2e960a6e36bb8f5902f3d9b49fa556af1ac6f1be068b1aad03882ba67cacf"
+    },
+    {
+      "path": "data/linguabase/v1_1/categories.full.tsv.gz",
+      "url": "https://huggingface.co/datasets/linguabase/linguabase/resolve/main/categories/categories.full.tsv.gz",
+      "sha256": "389a71b33855c2eef46dda490d9644dc153496fccd0f119684625cecb450128d"
+    },
+    {
+      "path": "data/nltk_data/corpora/wordnet.zip",
+      "url": "https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/corpora/wordnet.zip",
+      "sha256": "cbda5ea6eef7f36a97a43d4a75f85e07fccbb4f23657d27b4ccbc93e2646ab59"
+    }
+  ]
+}

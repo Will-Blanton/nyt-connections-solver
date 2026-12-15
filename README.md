@@ -10,6 +10,11 @@ range from synonyms and common phrases to spelling tricks and cultural reference
 making this a useful setting for exploring how learned representations and explicit
 relational features work together with limited training data.
 
+Local synthetic-puzzle graph work is documented in
+[the lexical graph ingestion guide](graph/README.md). Source attribution and
+data licensing are recorded in [THIRD_PARTY_DATA.md](THIRD_PARTY_DATA.md).
+Downloaded dictionaries, generated databases, and evaluation artifacts stay local.
+
 ## Current model
 
 The selected baseline is a candidate-local **GINE** graph neural network. It scores
