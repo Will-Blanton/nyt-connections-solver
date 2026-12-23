@@ -260,7 +260,7 @@ def build(path, source_dir, wn, cmu_entries, fn_entries=(), wiki_records=()):
         'pipeline_sha256': {p.name: checksum(p) for p in sorted((ROOT / 'graph').glob('*.py'))},
         'schema_sha256': {p.name: checksum(p) for p in sorted((ROOT / 'schema/arcadedb').glob('*.sql'))},
         'identity': 'NFC, trim, English, case-sensitive; exact WordNet, FrameNet and Wiktionary form match; minimum two distinct forms per relation',
-        'scope': 'Linguabase core vocabulary/categories; WordNet pointers; phrase and spelling pools; CMUdict rhyme, homophone and alliteration; FrameNet 1.7 semantic frames and syntactic colligations; Wiktionary etymological homonyms and preposition colligations. No model inference.'}
+        'scope': 'Linguabase core vocabulary/categories; WordNet pointers; phrase and spelling pools; CMUdict rhyme, homophone and alliteration; FrameNet 1.7 semantic frames and syntactic colligations; Wiktionary etymological homonyms, preposition colligations, closed/hyphenated compounds and prefix/suffix derivations. No model inference.'}
     artifact.db.execute('INSERT INTO metadata VALUES(?,?)', ('build', json.dumps(report)))
     artifact.db.commit()
     artifact.db.execute('PRAGMA wal_checkpoint(TRUNCATE)')

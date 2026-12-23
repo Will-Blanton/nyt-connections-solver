@@ -296,3 +296,56 @@ def test_wiktionary_preposition_colligation_filters_non_prepositions(tmp_path):
     assert json.loads(row[0]) == ['wiktionary:2026-10-30:senseid.abound_1']
     assert 'extraction:info_template_obj' in json.loads(row[1])
     a.db.close()
+
+
+def test_wiktionary_morphology_splits_compounds_from_affixes_and_rejects_fossils(tmp_path):
+    words = [
+        'sun', 'spot', 'flower', 'sunspot', 'sunflower',
+        'ball', 'fire', 'soft', 'fireball', 'soft-ball',
+        'cast', 'tell', 'forecast', 'foretell',
+        'patron', 'out', 'patronage', 'outage',
+        'about', 'on', 'but', 'Monday', 'Moon', 'day',
+    ]
+    a = artifact(tmp_path, words)
+    records = [
+        {'lang_code': 'en', 'word': 'sunspot', 'etymology_templates': [
+            {'name': 'compound', 'args': {'1': 'en', '2': 'sun', '3': 'spot'}},
+        ]},
+        {'lang_code': 'en', 'word': 'sunflower', 'etymology_templates': [
+            {'name': 'af', 'args': {'1': 'en', '2': 'sun', '3': 'flower'}},
+        ]},
+        {'lang_code': 'en', 'word': 'fireball', 'etymology_templates': [
+            {'name': 'compound', 'args': {'1': 'en', '2': 'fire', '3': 'ball'}},
+        ]},
+        {'lang_code': 'en', 'word': 'soft-ball', 'etymology_templates': [
+            {'name': 'compound', 'args': {'1': 'en', '2': 'soft', '3': 'ball'}},
+        ]},
+        {'lang_code': 'en', 'word': 'forecast', 'etymology_templates': [
+            {'name': 'prefix', 'args': {'1': 'en', '2': 'fore<t:before>', '3': 'cast'}},
+        ]},
+        {'lang_code': 'en', 'word': 'foretell', 'etymology_templates': [
+            {'name': 'af', 'args': {'1': 'en', '2': 'fore-', '3': 'tell'}},
+        ]},
+        {'lang_code': 'en', 'word': 'patronage', 'etymology_templates': [
+            {'name': 'suffix', 'args': {'1': 'en', '2': 'patron', '3': 'age'}},
+        ]},
+        {'lang_code': 'en', 'word': 'outage', 'etymology_templates': [
+            {'name': 'af', 'args': {'1': 'en', '2': 'out', '3': '-age'}},
+        ]},
+        # Opaque historical etymologies must be rejected by surface transparency
+        {'lang_code': 'en', 'word': 'about', 'etymology_templates': [
+            {'name': 'compound', 'args': {'1': 'en', '2': 'on', '3': 'but'}},
+        ]},
+        {'lang_code': 'en', 'word': 'Monday', 'etymology_templates': [
+            {'name': 'af', 'args': {'1': 'en', '2': 'Moon', '3': 'day'}},
+        ]},
+    ]
+    wiktionary_pools(a, records)
+    assert pools(a, 'compound_left_context') == {'wiktionary:2026-10-30:sun': {'spot', 'flower'}}
+    assert pools(a, 'compound_right_context') == {'wiktionary:2026-10-30:ball': {'fire', 'soft'}}
+    assert pools(a, 'prefix_derivation') == {'wiktionary:2026-10-30:fore-': {'cast', 'tell'}}
+    assert pools(a, 'suffix_derivation') == {'wiktionary:2026-10-30:-age': {'patron', 'out'}}
+    tags = json.loads(a.db.execute('''SELECT m.tags FROM memberships m JOIN relations r ON r.id=m.relation
+        WHERE r.family='compound_right_context' AND r.key='wiktionary:2026-10-30:ball' AND m.text='soft' ''').fetchone()[0])
+    assert 'compound:wiktionary:soft-ball' in tags
+    a.db.close()

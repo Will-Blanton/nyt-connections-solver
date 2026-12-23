@@ -64,6 +64,10 @@ evidence; `relation_type` describes semantics.
 | `category` | Linguabase `members_core`, restricted to the core vocabulary, retaining the source category label. |
 | `phrase_left_context` | Core forms completing an attested core phrase `context ___`. |
 | `phrase_right_context` | Core forms completing an attested core phrase `___ context`. |
+| `compound_left_context` | Free core stems completing a Wiktionary-attested, surface-transparent closed or hyphenated core compound `context___`. |
+| `compound_right_context` | Free core stems completing a Wiktionary-attested, surface-transparent closed or hyphenated core compound `___context`. |
+| `prefix_derivation` | Free core base stems combining with a bound Wiktionary prefix `prefix-___` to form a surface-transparent core word. |
+| `suffix_derivation` | Free core base stems combining with a bound Wiktionary suffix `___-suffix` to form a surface-transparent core word. |
 | `anagram` | Alphabetic single forms with the same case-insensitive letter multiset, requiring two spellings distinct beyond case. |
 | `orthographic_pattern` | Literal palindromes of length >1, or forms containing two consecutive doubled-letter pairs. |
 | `homophone` | Forms sharing a complete CMUdict pronunciation, ignoring stress. |
@@ -116,6 +120,13 @@ elements rather than stripping POS suffixes from parenthesized headword labels
 (so `count (on).v` matches `count`, while `get back (at).v` matches `get back`).
 Null instantiations (`INI`, `DNI`, `CNI`) and generic open constituent slots
 (`Ext:NP`, `Obj:NP`, `Dep:AVP`, `Dep:AJP`) are excluded from `colligation`.
+
+Wiktionary morphology pools require both explicit English etymology-template
+attestation (`compound`, `affix`, `prefix`, `suffix`) and surface transparency
+on the derived core form, excluding space-separated phrases (covered by
+`phrase_left_context`/`phrase_right_context`) and opaque historical fossils
+(such as `about` from `on` + `but`, or `but` from `be-` + `out`). Supporting
+derived/compound forms are retained on `RelationMembership.tags`.
 
 The physical [schema](../notes/synthetic-graph-schema.md) is unchanged. IDs are
 deterministic UUIDs. Memberships retain source URLs, versioned sense keys where

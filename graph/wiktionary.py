@@ -19,6 +19,9 @@ ENGLISH_PREPOSITIONS = frozenset({
     'until', 'unto', 'up', 'upon', 'via', 'with', 'within', 'without',
 })
 WITH_PREP_RE = re.compile(r'^with\s+["“\'‘]?([A-Za-z]+(?:\s+of)?)["”\'’]?$', re.IGNORECASE)
+MORPHOLOGY_TEMPLATES = frozenset({
+    'compound', 'com', 'affix', 'af', 'prefix', 'pre', 'suffix', 'suf',
+})
 
 
 def _normalize(text):
@@ -85,10 +88,59 @@ def _sense_colligations(sense):
                 yield token, sids, 'extraction:sense_label_with'
 
 
+def _record_morphology(record, word, forms):
+    """Yield attested, surface-transparent binary compounds and affix derivations."""
+    for tmpl in record.get('etymology_templates', ()):
+        name = tmpl.get('name')
+        args = tmpl.get('args', {})
+        if name not in MORPHOLOGY_TEMPLATES or args.get('1') != 'en':
+            continue
+        pos_keys = sorted((k for k in args if k.isdigit() and int(k) >= 2), key=int)
+        parts = [
+            _normalize(re.sub(r'<[^>]*>', '', args[k]))
+            for k in pos_keys
+        ]
+        # Strip empty slots and bound interfixes like -s- or -o-.
+        parts = [p for p in parts if p and not (p.startswith('-') and p.endswith('-'))]
+        if len(parts) != 2:
+            continue
+        left, right = parts
+        if name in {'prefix', 'pre'} and not left.endswith('-'):
+            left = left + '-'
+        if name in {'suffix', 'suf'} and not right.startswith('-'):
+            right = '-' + right
+
+        folded_word = word.casefold()
+        if (name not in {'compound', 'com'}
+                and left.endswith('-') and not left.startswith('-')
+                and not right.startswith('-') and not right.endswith('-')):
+            stem = left[:-1]
+            if (stem.isalpha() and right in forms and right != word
+                    and folded_word in {(stem + right).casefold(), (stem + '-' + right).casefold()}):
+                yield 'prefix_derivation', left, f'{left}___', right, f'derived:wiktionary:{word}'
+        elif (name not in {'compound', 'com'}
+                and right.startswith('-') and not right.endswith('-')
+                and not left.startswith('-') and not left.endswith('-')):
+            stem = right[1:]
+            if (stem.isalpha() and left in forms and left != word
+                    and folded_word in {(left + stem).casefold(), (left + '-' + stem).casefold()}):
+                yield 'suffix_derivation', right, f'___{right}', left, f'derived:wiktionary:{word}'
+        elif (name in {'compound', 'com', 'affix', 'af'}
+                and not left.startswith('-') and not left.endswith('-')
+                and not right.startswith('-') and not right.endswith('-')):
+            if (left in forms and right in forms and left != word and right != word
+                    and folded_word in {(left + right).casefold(), (left + '-' + right).casefold()}):
+                witness = f'compound:wiktionary:{word}'
+                yield 'compound_left_context', left, f'{left}___', right, witness
+                yield 'compound_right_context', right, f'___{right}', left, witness
+
+
 def wiktionary_pools(artifact, records):
     homonyms = defaultdict(lambda: defaultdict(set))
     colligations = defaultdict(lambda: defaultdict(set))
     colligation_tags = defaultdict(lambda: defaultdict(set))
+    morphology = defaultdict(lambda: defaultdict(set))
+    morphology_labels = {}
     english_records = matched_records = 0
     for record in records:
         if record.get('lang_code') != 'en':
@@ -108,6 +160,9 @@ def wiktionary_pools(artifact, records):
             for prep, sids, witness_tag in _sense_colligations(sense):
                 colligations[prep][word].update(sids)
                 colligation_tags[prep][word].add(witness_tag)
+        for family, pivot, label, member, witness_tag in _record_morphology(record, word, artifact.forms):
+            morphology[family, pivot][member].add(witness_tag)
+            morphology_labels[family, pivot] = label
 
     homonym_pivots = 0
     for pivot, members in sorted(homonyms.items()):
@@ -136,6 +191,16 @@ def wiktionary_pools(artifact, records):
             tag='source:wiktionary_colligation',
             member_tags=colligation_tags[prep],
         )
+    for (family, pivot), member_tags in sorted(morphology.items()):
+        artifact.add(
+            family,
+            f'wiktionary:{WIKTIONARY_VERSION}:{pivot}',
+            morphology_labels[family, pivot],
+            {member: [] for member in member_tags},
+            url=WIKTIONARY_URL,
+            tag='source:wiktionary_morphology',
+            member_tags=member_tags,
+        )
     artifact.db.commit()
     return {
         'version': WIKTIONARY_VERSION,
@@ -143,5 +208,6 @@ def wiktionary_pools(artifact, records):
         'core_records_matched': matched_records,
         'homonym_pivots': homonym_pivots,
         'preposition_colligations': len(colligations),
-        'policy': 'English entries in core vocabulary; homonym pools require core alternatives across >=2 distinct numbered Wiktionary etymologies where no single etymology covers the entire pool; colligation pools extract closed-class governed prepositions from +obj/+preposition templates and strict with-preposition sense labels.',
+        'morphology_candidates': len(morphology),
+        'policy': 'English entries in core vocabulary; homonym pools require core alternatives across >=2 distinct numbered Wiktionary etymologies where no single etymology covers the entire pool; colligation pools extract closed-class governed prepositions from +obj/+preposition templates and strict with-preposition sense labels; morphology splits attested surface-transparent closed/hyphenated compounds from bound prefix/suffix derivations.',
     }
