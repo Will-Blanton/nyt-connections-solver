@@ -51,25 +51,43 @@ Source: <https://www.speech.cs.cmu.edu/cgi-bin/cmudict>.
 
 ## Berkeley FrameNet 1.7
 
-The graph uses the NLTK-distributed FrameNet 1.7 release. Credit:
-**International Computer Science Institute (ICSI), Berkeley FrameNet**.
+Credit: **International Computer Science Institute (ICSI), Berkeley FrameNet**.
 
 - Project: <https://framenet.icsi.berkeley.edu/>
 - Declared license: [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)
 - NLTK corpus distribution: <https://github.com/nltk/nltk_data>
 
-Retain attribution, license notice and identification of changes when
-redistributing derived data.
+Changes made in this repository: [graph/framenet.py](graph/framenet.py)
+reconstructs ordered `<lexeme>` forms from FrameNet 1.7 lexical units, restricts
+them to the core vocabulary, and groups them into `semantic_frame` and overt
+`Dep` complement `colligation` pools while retaining lexical-unit IDs and the
+FrameNet URL. Retain attribution, the CC BY 3.0 license link and this summary of
+modifications when redistributing derived data.
 
 ## English Wiktionary (Kaikki / Wiktextract)
 
-Both graph ingestion and the solver's optional Wiktionary features use English
-Wiktionary contributors' content extracted by Tatu Ylönen and Wiktextract
-contributors: <https://en.wiktionary.org/wiki/Wiktionary:Copyrights>,
-<https://kaikki.org/dictionary/rawdata.html>,
-<https://github.com/tatuylonen/wiktextract>. Wiktionary text is available under
-CC BY-SA 4.0 with applicable exceptions; adapted content requires attribution,
-license notices and identification of changes. Extractor software licensing is
-separate from content licensing. Because Kaikki updates
-`raw-wiktextract-data.jsonl.gz` in place upstream, [graph/sources.json](graph/sources.json)
-pins the exact SHA-256 of the local `2026-10-30` snapshot.
+Credit: **English Wiktionary contributors** (dictionary content) and **Tatu
+Ylönen and Wiktextract/Kaikki contributors** (structured JSONL extraction).
+
+- Content copyright and license policy: <https://en.wiktionary.org/wiki/Wiktionary:Copyrights>
+- Declared content license: [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) (with dual GFDL licensing and entry-specific exceptions where noted upstream)
+- Kaikki raw data distribution: <https://kaikki.org/dictionary/rawdata.html>
+- Extractor software: <https://github.com/tatuylonen/wiktextract> (extractor software licensing is separate from dictionary content licensing)
+
+Changes made in this repository: [graph/wiktionary.py](graph/wiktionary.py)
+filters the `2026-10-30` Kaikki dump (pinned by SHA-256 in
+[graph/sources.json](graph/sources.json) because Kaikki updates
+`raw-wiktextract-data.jsonl.gz` in place upstream) to English core-vocabulary
+forms and extracts multi-etymology `homonym` pools, governed-preposition
+`colligation` pools, and surface-transparent `compound`/`affix` morphology
+pools. The optional solver feature builder separately extracts compact headword
+phrase completions.
+
+## Combined graph and ShareAlike distribution notice
+
+Generated artifacts and databases remain local and gitignored by default. If you
+publicly distribute derived relation pools, database exports or generated puzzle
+datasets that incorporate CC BY-SA source material (currently English Wiktionary,
+and planned YAGO additions), distribute the adapted dataset under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) and include the
+source credits, license links and modification summaries recorded in this file.
