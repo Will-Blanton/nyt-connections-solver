@@ -264,3 +264,35 @@ def test_wiktionary_homonym_requires_distinct_etymologies_and_separation(tmp_pat
         WHERE r.family='homonym' AND m.text='hit' ''').fetchone()[0])
     assert senses == ['wiktionary:2026-10-30:pound:etym.3']
     a.db.close()
+
+
+def test_wiktionary_preposition_colligation_filters_non_prepositions(tmp_path):
+    a = artifact(tmp_path, ['abound', 'rely', 'depend', 'decide'])
+    records = [
+        {'lang_code': 'en', 'word': 'abound', 'senses': [
+            {'senseid': ['abound_1'], 'info_templates': [
+                {'name': '+obj', 'args': {'1': 'en', '2': ':in/:with<something>'}},
+            ]},
+        ]},
+        {'lang_code': 'en', 'word': 'rely', 'senses': [
+            {'info_templates': [{'name': '+obj', 'args': {'1': 'en', '2': ':on/:to(inf)'}}]},
+            {'raw_tags': ['with "with"', 'with the', 'with capital']},
+        ]},
+        {'lang_code': 'en', 'word': 'depend', 'senses': [
+            {'raw_tags': ['with “on”']},
+            {'form_of': [{'word': 'depended'}], 'raw_tags': ['with "in"']},
+        ]},
+        {'lang_code': 'en', 'word': 'decide', 'senses': [
+            {'info_templates': [{'name': '+obj', 'args': {'1': 'en', '2': ':to(inf)/:that(clause)'}}]},
+        ]},
+    ]
+    wiktionary_pools(a, records)
+    assert pools(a, 'colligation') == {
+        'wiktionary:2026-10-30:prep:on': {'rely', 'depend'},
+        'wiktionary:2026-10-30:prep:with': {'abound', 'rely'},
+    }
+    row = a.db.execute('''SELECT m.senses, m.tags FROM memberships m JOIN relations r ON r.id=m.relation
+        WHERE r.family='colligation' AND r.key='wiktionary:2026-10-30:prep:with' AND m.text='abound' ''').fetchone()
+    assert json.loads(row[0]) == ['wiktionary:2026-10-30:senseid.abound_1']
+    assert 'extraction:info_template_obj' in json.loads(row[1])
+    a.db.close()

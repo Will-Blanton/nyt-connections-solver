@@ -3,11 +3,22 @@ from __future__ import annotations
 
 import gzip
 import json
+import re
 import unicodedata
 from collections import defaultdict
 
 WIKTIONARY_URL = 'https://en.wiktionary.org/'
 WIKTIONARY_VERSION = '2026-10-30'
+ENGLISH_PREPOSITIONS = frozenset({
+    'about', 'above', 'across', 'after', 'against', 'along', 'amid', 'among',
+    'around', 'as', 'at', 'before', 'behind', 'below', 'beneath', 'beside',
+    'between', 'beyond', 'by', 'down', 'during', 'except', 'for', 'from',
+    'in', 'inside', 'into', 'like', 'near', 'of', 'off', 'off of', 'on',
+    'onto', 'out', 'out of', 'outside', 'over', 'past', 'round', 'since',
+    'through', 'throughout', 'to', 'toward', 'towards', 'under', 'underneath',
+    'until', 'unto', 'up', 'upon', 'via', 'with', 'within', 'without',
+})
+WITH_PREP_RE = re.compile(r'^with\s+["“\'‘]?([A-Za-z]+(?:\s+of)?)["”\'’]?$', re.IGNORECASE)
 
 
 def _normalize(text):
@@ -41,8 +52,43 @@ def _record_synonyms(record):
                 yield _normalize(word)
 
 
+def _sense_colligations(sense):
+    """Extract governed prepositions from +obj/+preposition templates and strict sense labels."""
+    if sense.get('form_of') or sense.get('alt_of'):
+        return
+    sids = [
+        f'wiktionary:{WIKTIONARY_VERSION}:senseid.{_normalize(str(sid))}'
+        for sid in sense.get('senseid', ())
+        if str(sid).strip()
+    ]
+    for tmpl in sense.get('info_templates', ()):
+        if tmpl.get('name') not in {'+obj', '+preposition'}:
+            continue
+        args = tmpl.get('args', {})
+        if args.get('1') != 'en':
+            continue
+        for key in sorted((k for k in args if k.isdigit() and int(k) >= 2), key=int):
+            cleaned = re.sub(r'<[^>]*>', '', args[key])
+            for chunk in cleaned.split('/'):
+                token = chunk.strip()
+                if '(' in token or ')' in token:
+                    # Exclude syntactic markers like :to(inf) or :that(clause).
+                    continue
+                token = ' '.join(token.lstrip(':').split()).casefold()
+                if token in ENGLISH_PREPOSITIONS:
+                    yield token, sids, 'extraction:info_template_obj'
+    for raw_tag in sense.get('raw_tags', ()):
+        match = WITH_PREP_RE.match(raw_tag.strip())
+        if match:
+            token = ' '.join(match.group(1).split()).casefold()
+            if token in ENGLISH_PREPOSITIONS:
+                yield token, sids, 'extraction:sense_label_with'
+
+
 def wiktionary_pools(artifact, records):
     homonyms = defaultdict(lambda: defaultdict(set))
+    colligations = defaultdict(lambda: defaultdict(set))
+    colligation_tags = defaultdict(lambda: defaultdict(set))
     english_records = matched_records = 0
     for record in records:
         if record.get('lang_code') != 'en':
@@ -58,6 +104,10 @@ def wiktionary_pools(artifact, records):
             for alt in _record_synonyms(record):
                 if alt in artifact.forms and alt != word:
                     homonyms[word][alt].add(etym_key)
+        for sense in record.get('senses', ()):
+            for prep, sids, witness_tag in _sense_colligations(sense):
+                colligations[prep][word].update(sids)
+                colligation_tags[prep][word].add(witness_tag)
 
     homonym_pivots = 0
     for pivot, members in sorted(homonyms.items()):
@@ -76,11 +126,22 @@ def wiktionary_pools(artifact, records):
             url=WIKTIONARY_URL,
             tag='source:wiktionary_etymology',
         )
+    for prep, members in sorted(colligations.items()):
+        artifact.add(
+            'colligation',
+            f'wiktionary:{WIKTIONARY_VERSION}:prep:{prep}',
+            f'Colligation — governed preposition "{prep}"',
+            members,
+            url=WIKTIONARY_URL,
+            tag='source:wiktionary_colligation',
+            member_tags=colligation_tags[prep],
+        )
     artifact.db.commit()
     return {
         'version': WIKTIONARY_VERSION,
         'english_records_scanned': english_records,
         'core_records_matched': matched_records,
         'homonym_pivots': homonym_pivots,
-        'policy': 'English entries in core vocabulary; homonym pools require core alternatives across >=2 distinct numbered Wiktionary etymologies where no single etymology covers the entire pool.',
+        'preposition_colligations': len(colligations),
+        'policy': 'English entries in core vocabulary; homonym pools require core alternatives across >=2 distinct numbered Wiktionary etymologies where no single etymology covers the entire pool; colligation pools extract closed-class governed prepositions from +obj/+preposition templates and strict with-preposition sense labels.',
     }

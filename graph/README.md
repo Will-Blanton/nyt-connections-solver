@@ -70,7 +70,7 @@ evidence; `relation_type` describes semantics.
 | `rhyme` | Forms sharing the phoneme suffix from the last primary-stressed vowel, or last secondary-stressed vowel when no primary exists; stress marks are ignored in the shared suffix. |
 | `alliteration` | Forms sharing the same initial consonant phoneme. Vowel onsets are excluded. |
 | `semantic_frame` | Core forms whose FrameNet 1.7 lexical units evoke the same semantic frame. |
-| `colligation` | Core forms attested with the same overt grammatical complement frame (such as FrameNet `Dep` prepositional `PP[...]`/`PPing[...]`, verbal `VPto`/`VPing`/`VPbrst`/`VPed`, or clausal `Sfin`/`Sinterrog`/`Swhether`/`Sforto`/`Sto` valences). |
+| `colligation` | Core forms attested with the same overt grammatical complement frame (FrameNet `Dep` prepositional `PP[...]`/`PPing[...]`, verbal `VPto`/`VPing`/`VPbrst`/`VPed`, or clausal `Sfin`/`Sinterrog`/`Swhether`/`Sforto`/`Sto` valences; or Wiktionary governed closed-class prepositions from `+obj`/`+preposition` templates and strict `with "<prep>"` sense labels). |
 
 This covers the recorded foundational synonym, taxonomy, part/whole, attribute,
 polysemy, category/named-set, phrase-completion, anagram and spelling mechanisms
