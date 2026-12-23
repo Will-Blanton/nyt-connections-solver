@@ -10,6 +10,7 @@ from pathlib import Path
 from arcade import Arcade, ROOT, backup, database_name, load, validate_artifact, verify
 from build import build
 from framenet import framenet_entries
+from wiktionary import wiktionary_records
 
 
 def local(path):
@@ -39,7 +40,8 @@ def main():
         wordnet.ensure_loaded()
         cmu = CMUDictCorpusReader(ZipFilePathPointer(str(ROOT / 'data/nltk_data/corpora/cmudict.zip'), 'cmudict/'), ['cmudict'])
         fn_entries = framenet_entries(ROOT / 'data/nltk_data/corpora/framenet_v17.zip')
-        report = build(artifact, local(args.sources), wordnet, cmu.entries(), fn_entries)
+        wiki_records = wiktionary_records(ROOT / 'data/wiktionary/raw-wiktextract-data.jsonl.gz')
+        report = build(artifact, local(args.sources), wordnet, cmu.entries(), fn_entries, wiki_records)
     else:
         if not artifact.is_file():
             raise FileNotFoundError(artifact)

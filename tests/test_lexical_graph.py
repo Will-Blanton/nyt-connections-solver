@@ -10,6 +10,7 @@ from build import Artifact, category_members, normalize, phrases_and_spelling, w
 from arcade import database_name, stable_id, validate_artifact
 from framenet import framenet_entries, framenet_pools
 from pronunciation import sound_pools
+from wiktionary import wiktionary_pools
 
 
 class Sense:
@@ -233,4 +234,33 @@ def test_framenet_frames_and_overt_colligation_valences(tmp_path):
     senses = json.loads(a.db.execute('''SELECT m.senses FROM memberships m JOIN relations r ON r.id=m.relation
         WHERE r.family='colligation' AND r.key='framenet:1.7:Dep:PP[on]' AND m.text='count' ''').fetchone()[0])
     assert senses == ['framenet:1.7:lu.100']
+    a.db.close()
+
+
+def test_wiktionary_homonym_requires_distinct_etymologies_and_separation(tmp_path):
+    a = artifact(tmp_path, ['pound', 'impound', 'reach', 'hit', 'strike', 'book', 'reserve', 'tome'])
+    records = [
+        # True homonym: etymology 2 vs etymology 3 contribute non-overlapping core alternatives
+        {'lang_code': 'en', 'word': 'pound', 'etymology_number': 2,
+         'senses': [{'synonyms': [{'word': 'impound'}, {'word': 'reach'}]}]},
+        {'lang_code': 'en', 'word': 'pound', 'etymology_number': 3,
+         'synonyms': [{'word': 'pound'}, {'word': 'Thesaurus:hit'}],
+         'senses': [{'synonyms': [{'word': 'hit'}, {'word': 'strike'}]},
+                    {'form_of': [{'word': 'pounded'}], 'synonyms': [{'word': 'reserve'}]}]},
+        # Single-etymology polysemy without etymology_number must NOT emit homonym
+        {'lang_code': 'en', 'word': 'book',
+         'senses': [{'synonyms': [{'word': 'tome'}]}, {'synonyms': [{'word': 'reserve'}]}]},
+        # Disguised single-etymology pool: etym 1 already covers every member {tome, reserve}
+        {'lang_code': 'en', 'word': 'tome', 'etymology_number': 1,
+         'senses': [{'synonyms': [{'word': 'book'}, {'word': 'reserve'}]}]},
+        {'lang_code': 'en', 'word': 'tome', 'etymology_number': 2,
+         'senses': [{'synonyms': [{'word': 'book'}]}]},
+    ]
+    wiktionary_pools(a, records)
+    assert pools(a, 'homonym') == {
+        'wiktionary:2026-10-30:pound': {'impound', 'reach', 'hit', 'strike'},
+    }
+    senses = json.loads(a.db.execute('''SELECT m.senses FROM memberships m JOIN relations r ON r.id=m.relation
+        WHERE r.family='homonym' AND m.text='hit' ''').fetchone()[0])
+    assert senses == ['wiktionary:2026-10-30:pound:etym.3']
     a.db.close()

@@ -2,7 +2,8 @@
 
 The graph uses Linguabase 1.1's English core vocabulary and core category
 memberships, explicit Princeton WordNet 3.0 relationships, CMUdict 0.7a
-pronunciations and Berkeley FrameNet 1.7 frames and valences. It contains
+pronunciations, Berkeley FrameNet 1.7 frames and valences, and English
+Wiktionary (Kaikki/Wiktextract) lexical records. It contains
 reusable written forms and relation pools, independent of historical puzzles.
 The reference inventory is [`notes/connections-categories.md`](../notes/connections-categories.md).
 
@@ -59,6 +60,7 @@ evidence; `relation_type` describes semantics.
 | `region_domain` | Senses assigned to the same WordNet regional domain. |
 | `usage_domain` | Senses assigned to the same WordNet usage domain. |
 | `polysemy` | Alternative lemmas across multiple senses of a written pivot, excluding the pivot. At least two senses must contribute indexed alternatives. |
+| `homonym` | Core alternatives across at least two distinct numbered Wiktionary etymologies of a written pivot, excluding the pivot, where no single etymology covers all members. |
 | `category` | Linguabase `members_core`, restricted to the core vocabulary, retaining the source category label. |
 | `phrase_left_context` | Core forms completing an attested core phrase `context ___`. |
 | `phrase_right_context` | Core forms completing an attested core phrase `___ context`. |
@@ -76,7 +78,6 @@ where these sources supply them. Category pools can combine roles: their labels
 are retained rather than guessed to mean hyponymy or meronymy. Source assertions
 are accepted without LLM filtering, quality scores or a familiarity cutoff.
 
-Distinguishing homonymy from polysemy requires etymology.
 These are not inferred from spelling or broad association. Letter-edit and
 substring-to-semantic compositions are deferred derived layers. Other Linguabase
 tables and model inference are outside this population.
