@@ -10,6 +10,7 @@ import sqlite3
 import unicodedata
 from collections import defaultdict
 from pathlib import Path
+from framenet import framenet_pools
 from pronunciation import sound_pools
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -235,7 +236,7 @@ def phrases_and_spelling(artifact):
     artifact.db.commit()
 
 
-def build(path, source_dir, wn, cmu_entries):
+def build(path, source_dir, wn, cmu_entries, fn_entries=()):
     artifact = Artifact(path)
     files = {name: source_dir / filename for name, filename in (
         ('vocabulary', 'vocabulary.core.tsv.gz'), ('categories', 'categories.full.tsv.gz'))}
@@ -245,15 +246,18 @@ def build(path, source_dir, wn, cmu_entries):
     version = wordnet(artifact, wn)
     phrases_and_spelling(artifact)
     sound_report = sound_pools(artifact, cmu_entries)
+    framenet_report = framenet_pools(artifact, fn_entries)
     artifact.db.execute('CREATE INDEX membership_text ON memberships(text)')
-    report = artifact.summary() | {'wordnet_version': version, 'categories': category_report, 'pronunciation': sound_report,
+    report = artifact.summary() | {'wordnet_version': version, 'categories': category_report,
+        'pronunciation': sound_report, 'framenet': framenet_report,
         'sources': {name: {'path': str(p.relative_to(ROOT)), 'sha256': checksum(p)} for name, p in files.items()},
         'wordnet_sha256': checksum(ROOT / 'data/nltk_data/corpora/wordnet.zip'),
         'cmudict_sha256': checksum(ROOT / 'data/nltk_data/corpora/cmudict.zip'),
+        'framenet_sha256': checksum(ROOT / 'data/nltk_data/corpora/framenet_v17.zip'),
         'pipeline_sha256': {p.name: checksum(p) for p in sorted((ROOT / 'graph').glob('*.py'))},
         'schema_sha256': {p.name: checksum(p) for p in sorted((ROOT / 'schema/arcadedb').glob('*.sql'))},
-        'identity': 'NFC, trim, English, case-sensitive; exact WordNet lemma match; minimum two distinct forms per relation',
-        'scope': 'Linguabase core vocabulary/categories; WordNet pointers; phrase and spelling pools; CMUdict rhyme, homophone and alliteration. No model inference.'}
+        'identity': 'NFC, trim, English, case-sensitive; exact WordNet and FrameNet lemma/lexeme match; minimum two distinct forms per relation',
+        'scope': 'Linguabase core vocabulary/categories; WordNet pointers; phrase and spelling pools; CMUdict rhyme, homophone and alliteration; FrameNet 1.7 semantic frames and syntactic colligations. No model inference.'}
     artifact.db.execute('INSERT INTO metadata VALUES(?,?)', ('build', json.dumps(report)))
     artifact.db.commit()
     artifact.db.execute('PRAGMA wal_checkpoint(TRUNCATE)')

@@ -8,6 +8,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'graph'))
 from build import Artifact, category_members, normalize, phrases_and_spelling, wordnet
 from arcade import database_name, stable_id, validate_artifact
+from framenet import framenet_entries, framenet_pools
 from pronunciation import sound_pools
 
 
@@ -188,4 +189,48 @@ def test_rhyme_uses_last_primary_stress_then_secondary(tmp_path):
     groups = pools(a, 'rhyme')
     assert groups['cmudict:0.7a:AA-B-IY'] == {'one', 'two'}
     assert groups['cmudict:0.7a:IY'] == {'three', 'four'}
+    a.db.close()
+
+
+def test_framenet_frames_and_overt_colligation_valences(tmp_path):
+    import zipfile
+    zpath = tmp_path / 'framenet_v17.zip'
+    lu_count = '''<lexUnit ID="100" name="count (on).v" POS="V" frame="Reliance">
+        <lexeme order="1" name="count" POS="V"/>
+        <valences><FERealization total="1"><pattern total="1">
+            <valenceUnit GF="Ext" PT="NP" FE="Cognizer"/>
+            <valenceUnit GF="Dep" PT="PP[on]" FE="Expectation"/>
+            <valenceUnit GF="" PT="DNI" FE="Purpose"/>
+        </pattern></FERealization></valences>
+    </lexUnit>'''
+    lu_rely = '''<lexUnit ID="101" name="rely.v" POS="V" frame="Reliance">
+        <lexeme name="rely" POS="V"/>
+        <valences><FERealization total="1"><pattern total="1">
+            <valenceUnit GF="Ext" PT="NP" FE="Cognizer"/>
+            <valenceUnit GF="Dep" PT="PP[on]" FE="Expectation"/>
+            <valenceUnit GF="Dep" PT="VPto" FE="Outcome"/>
+        </pattern></FERealization></valences>
+    </lexUnit>'''
+    lu_get_back = '''<lexUnit ID="102" name="get back (at).v" POS="V" frame="Revenge">
+        <lexeme order="2" name="back" POS="ADV"/>
+        <lexeme order="1" name="get" POS="V"/>
+        <valences><FERealization total="1"><pattern total="1">
+            <valenceUnit GF="Dep" PT="VPto" FE="Punishment"/>
+        </pattern></FERealization></valences>
+    </lexUnit>'''
+    with zipfile.ZipFile(zpath, 'w') as zf:
+        zf.writestr('framenet_v17/lu/lu100.xml', lu_count)
+        zf.writestr('framenet_v17/lu/lu101.xml', lu_rely)
+        zf.writestr('framenet_v17/lu/lu102.xml', lu_get_back)
+    a = artifact(tmp_path, ['count', 'rely', 'get back', 'Count'])
+    report = framenet_pools(a, framenet_entries(zpath))
+    assert report['matched_core_forms'] == 3
+    assert pools(a, 'semantic_frame') == {'framenet:1.7:Reliance': {'count', 'rely'}}
+    assert pools(a, 'colligation') == {
+        'framenet:1.7:Dep:PP[on]': {'count', 'rely'},
+        'framenet:1.7:Dep:VPto': {'rely', 'get back'},
+    }
+    senses = json.loads(a.db.execute('''SELECT m.senses FROM memberships m JOIN relations r ON r.id=m.relation
+        WHERE r.family='colligation' AND r.key='framenet:1.7:Dep:PP[on]' AND m.text='count' ''').fetchone()[0])
+    assert senses == ['framenet:1.7:lu.100']
     a.db.close()

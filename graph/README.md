@@ -1,8 +1,8 @@
 # Lexical graph ingestion
 
 The graph uses Linguabase 1.1's English core vocabulary and core category
-memberships, explicit Princeton WordNet 3.0 relationships and CMUdict 0.7a
-pronunciations. It contains
+memberships, explicit Princeton WordNet 3.0 relationships, CMUdict 0.7a
+pronunciations and Berkeley FrameNet 1.7 frames and valences. It contains
 reusable written forms and relation pools, independent of historical puzzles.
 The reference inventory is [`notes/connections-categories.md`](../notes/connections-categories.md).
 
@@ -67,6 +67,8 @@ evidence; `relation_type` describes semantics.
 | `homophone` | Forms sharing a complete CMUdict pronunciation, ignoring stress. |
 | `rhyme` | Forms sharing the phoneme suffix from the last primary-stressed vowel, or last secondary-stressed vowel when no primary exists; stress marks are ignored in the shared suffix. |
 | `alliteration` | Forms sharing the same initial consonant phoneme. Vowel onsets are excluded. |
+| `semantic_frame` | Core forms whose FrameNet 1.7 lexical units evoke the same semantic frame. |
+| `colligation` | Core forms attested with the same overt grammatical complement frame (such as FrameNet `Dep` prepositional `PP[...]`/`PPing[...]`, verbal `VPto`/`VPing`/`VPbrst`/`VPed`, or clausal `Sfin`/`Sinterrog`/`Swhether`/`Sforto`/`Sto` valences). |
 
 This covers the recorded foundational synonym, taxonomy, part/whole, attribute,
 polysemy, category/named-set, phrase-completion, anagram and spelling mechanisms
@@ -74,10 +76,10 @@ where these sources supply them. Category pools can combine roles: their labels
 are retained rather than guessed to mean hyponymy or meronymy. Source assertions
 are accepted without LLM filtering, quality scores or a familiarity cutoff.
 
-Distinguishing homonymy from polysemy requires etymology. Colligation requires grammatical constructions.
+Distinguishing homonymy from polysemy requires etymology.
 These are not inferred from spelling or broad association. Letter-edit and
-substring-to-semantic compositions are deferred derived layers. Wiktionary,
-other Linguabase tables and model inference are outside this population.
+substring-to-semantic compositions are deferred derived layers. Other Linguabase
+tables and model inference are outside this population.
 
 ## Identity and verification
 
@@ -107,6 +109,12 @@ the source URL. Rhyme pools can include homophones. Alliteration is deliberately
 broad (one initial consonant), which can produce large pools and ambiguous readings.
 Multiple pronunciations or senses can make an otherwise surprising match valid
 only in a particular reading. No dialect-specific assertions are made.
+
+FrameNet lexical units reconstruct written forms by joining ordered `<lexeme>`
+elements rather than stripping POS suffixes from parenthesized headword labels
+(so `count (on).v` matches `count`, while `get back (at).v` matches `get back`).
+Null instantiations (`INI`, `DNI`, `CNI`) and generic open constituent slots
+(`Ext:NP`, `Obj:NP`, `Dep:AVP`, `Dep:AJP`) are excluded from `colligation`.
 
 The physical [schema](../notes/synthetic-graph-schema.md) is unchanged. IDs are
 deterministic UUIDs. Memberships retain source URLs, versioned sense keys where
