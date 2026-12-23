@@ -10,8 +10,9 @@
   `data/archive/graph-experiments-20261215.tar.gz`. Active ingestion lives in
   `graph/`; see `graph/README.md` and the pinned inputs in `graph/sources.json`.
 - The graph uses Linguabase core vocabulary, core category memberships,
-  explicit WordNet links and CMUdict pronunciation pools. Do not add LLM
-  inference to ingestion. Wiktionary ingestion is deferred.
+  explicit WordNet links, CMUdict pronunciation pools, FrameNet 1.7 frames and
+  valences, and Kaikki English Wiktionary lexical records. Do not add LLM
+  inference to ingestion.
 - Build to a fresh local artifact path. Loading requires an empty graph;
   `--replace` backs up and replaces only the exact named database.
 - Do not change the graph schema, relation-family identities or other agreed

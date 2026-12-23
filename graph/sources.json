@@ -1,10 +1,15 @@
 {
-  "release": "Linguabase 1.1, Princeton WordNet 3.0 and CMUdict 0.7a",
+  "release": "Linguabase 1.1, Princeton WordNet 3.0, CMUdict 0.7a, FrameNet 1.7 and Kaikki Wiktionary (2026-10-30)",
   "files": [
     {
       "path": "data/nltk_data/corpora/cmudict.zip",
       "url": "https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/corpora/cmudict.zip",
       "sha256": "d07cca47fd72ad32ea9d8ad1219f85301eeaf4568f8b6b73747506a71fb5afd6"
+    },
+    {
+      "path": "data/nltk_data/corpora/framenet_v17.zip",
+      "url": "https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/corpora/framenet_v17.zip",
+      "sha256": "22f6aad6fb799ba4dbed0440714e1118442ad7d7345351de37428581284f471c"
     },
     {
       "path": "data/linguabase/v1_1/vocabulary.core.tsv.gz",
@@ -15,6 +20,11 @@
       "path": "data/linguabase/v1_1/categories.full.tsv.gz",
       "url": "https://huggingface.co/datasets/linguabase/linguabase/resolve/main/categories/categories.full.tsv.gz",
       "sha256": "389a71b33855c2eef46dda490d9644dc153496fccd0f119684625cecb450128d"
+    },
+    {
+      "path": "data/wiktionary/raw-wiktextract-data.jsonl.gz",
+      "url": "https://kaikki.org/dictionary/raw-wiktextract-data.jsonl.gz",
+      "sha256": "5ff2c072f8099f2d2ce484bd6957bf179f046d2ad37bc36555edf8bb84cb5291"
     },
     {
       "path": "data/nltk_data/corpora/wordnet.zip",

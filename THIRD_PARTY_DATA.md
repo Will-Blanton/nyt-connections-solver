@@ -1,6 +1,7 @@
 # Third-party lexical data
 
-Current graph ingestion uses Linguabase and Princeton WordNet. Source files,
+Current graph ingestion uses Linguabase, Princeton WordNet, CMUdict, Berkeley
+FrameNet and English Wiktionary (via Kaikki/Wiktextract). Source files,
 generated pools, databases, evaluation outputs and local backups remain ignored.
 Pinned input hashes and download URLs are in [graph/sources.json](graph/sources.json);
 build reports record source, pipeline and schema hashes.
@@ -46,11 +47,27 @@ contains the copyright notice, conditions, acknowledgements and disclaimer;
 retain them if redistributing source or derived data as required by its license.
 Source: <https://www.speech.cs.cmu.edu/cgi-bin/cmudict>.
 
-The solver's separate optional Wiktionary features use English Wiktionary
-contributors' content extracted by Tatu Ylönen and Wiktextract contributors:
-<https://en.wiktionary.org/wiki/Wiktionary:Copyrights>,
+## Berkeley FrameNet 1.7
+
+The graph uses the NLTK-distributed FrameNet 1.7 release. Credit:
+**International Computer Science Institute (ICSI), Berkeley FrameNet**.
+
+- Project: <https://framenet.icsi.berkeley.edu/>
+- Declared license: [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)
+- NLTK corpus distribution: <https://github.com/nltk/nltk_data>
+
+Retain attribution, license notice and identification of changes when
+redistributing derived data.
+
+## English Wiktionary (Kaikki / Wiktextract)
+
+Both graph ingestion and the solver's optional Wiktionary features use English
+Wiktionary contributors' content extracted by Tatu Ylönen and Wiktextract
+contributors: <https://en.wiktionary.org/wiki/Wiktionary:Copyrights>,
 <https://kaikki.org/dictionary/rawdata.html>,
 <https://github.com/tatuylonen/wiktextract>. Wiktionary text is available under
 CC BY-SA 4.0 with applicable exceptions; adapted content requires attribution,
 license notices and identification of changes. Extractor software licensing is
-separate from content licensing. This cleanup does not relicense old artifacts.
+separate from content licensing. Because Kaikki updates
+`raw-wiktextract-data.jsonl.gz` in place upstream, [graph/sources.json](graph/sources.json)
+pins the exact SHA-256 of the local `2026-10-30` snapshot.
