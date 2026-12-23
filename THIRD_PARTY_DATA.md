@@ -36,8 +36,10 @@ WordNet URL. Distribution of derived data must retain the applicable notices.
 ## Historical and optional solver resources
 
 Earlier graph experiments remain in an ignored local archive, including their
-source notices. Their Wiktionary, wordfreq and model-generated outputs are not
-inputs to the current graph. Downloaded historical data remains local.
+source notices. Those archived Wiktionary, wordfreq and model-generated
+experiment outputs are not inputs to the current graph; active Wiktionary
+ingestion reads only the pinned raw Kaikki archive below. Downloaded historical
+data remains local.
 
 ## CMU Pronouncing Dictionary
 

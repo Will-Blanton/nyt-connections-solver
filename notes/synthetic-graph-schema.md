@@ -83,9 +83,13 @@ ingestion. They describe how this textual form participates in its relation:
 | `tags` | `LIST OF STRING` | Source usage and register tags retained as evidence for later filtering. |
 
 These are optional. Writers supply sorted distinct lists. WordNet memberships
-use versioned synset keys; category and literal spelling memberships have no
-source sense keys. Pinned source files and the local build artifact resolve
-evidence without adding sense vertices.
+use versioned synset keys (`wordnet:3.0:...`), FrameNet memberships use lexical
+unit keys (`framenet:1.7:lu.<ID>`), and Wiktionary memberships use numbered
+etymology or sense identifiers (`wiktionary:<version>:<pivot>:etym.<N>` or
+`wiktionary:<version>:senseid.<ID>`) when present; category, literal spelling,
+pronunciation and morphology memberships have empty `sense_keys` and record
+supporting pronunciations or derived/compound witnesses in `tags`. Pinned source
+files and the local build artifact resolve evidence without adding sense vertices.
 Relation-wide limits and constraint parameters have not been specified.
 
 ## Current relation vocabulary

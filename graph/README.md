@@ -14,9 +14,9 @@ one terminal. From the repository root, use the default development environment:
 
 ```console
 nix develop -c uv run python graph/fetch.py
-nix develop -c uv run python graph/ingest.py build --artifact data/lexical-graph/core-sound-v1.sqlite
-nix develop -c uv run python graph/ingest.py load --artifact data/lexical-graph/core-sound-v1.sqlite --database connections
-nix develop -c uv run python graph/ingest.py verify --artifact data/lexical-graph/core-sound-v1.sqlite --database connections
+nix develop -c uv run python graph/ingest.py build --artifact data/lexical-graph/core-foundational-v1.sqlite
+nix develop -c uv run python graph/ingest.py load --artifact data/lexical-graph/core-foundational-v1.sqlite --database connections
+nix develop -c uv run python graph/ingest.py verify --artifact data/lexical-graph/core-foundational-v1.sqlite --database connections
 ```
 
 Fetching is explicit and verifies the hashes in `sources.json`. Existing files
@@ -77,10 +77,15 @@ evidence; `relation_type` describes semantics.
 | `colligation` | Core forms attested with the same overt grammatical complement frame (FrameNet `Dep` prepositional `PP[...]`/`PPing[...]`, verbal `VPto`/`VPing`/`VPbrst`/`VPed`, or clausal `Sfin`/`Sinterrog`/`Swhether`/`Sforto`/`Sto` valences; or Wiktionary governed closed-class prepositions from `+obj`/`+preposition` templates and strict `with "<prep>"` sense labels). |
 
 This covers the recorded foundational synonym, taxonomy, part/whole, attribute,
-polysemy, category/named-set, phrase-completion, anagram and spelling mechanisms
-where these sources supply them. Category pools can combine roles: their labels
-are retained rather than guessed to mean hyponymy or meronymy. Source assertions
-are accepted without LLM filtering, quality scores or a familiarity cutoff.
+polysemy, homonymy, category/named-set, phrase-completion, closed/hyphenated
+compound, prefix/suffix derivation, anagram, spelling, pronunciation,
+semantic-frame and syntactic/prepositional colligation mechanisms where these
+sources supply them. Pop-culture and named-entity coverage comes from
+Linguabase `category` (`members_core`) and WordNet `instance_hyponym` /
+`member_meronym` (plus core phrases and affixes); Wiktionary topical categories
+are not ingested. Category pools can combine roles: their labels are retained
+rather than guessed to mean hyponymy or meronymy. Source assertions are
+accepted without LLM filtering, quality scores or a familiarity cutoff.
 
 These are not inferred from spelling or broad association. Letter-edit and
 substring-to-semantic compositions are deferred derived layers. Other Linguabase
@@ -121,6 +126,12 @@ elements rather than stripping POS suffixes from parenthesized headword labels
 Null instantiations (`INI`, `DNI`, `CNI`) and generic open constituent slots
 (`Ext:NP`, `Obj:NP`, `Dep:AVP`, `Dep:AJP`) are excluded from `colligation`.
 
+Wiktionary `homonym` pools require core alternatives from at least two numbered
+etymologies of a core pivot and exclude pools where a single etymology already
+accounts for every member; `form_of`/`alt_of` redirects and `Thesaurus:` links
+are ignored. Wiktionary `colligation` extracts closed-class English prepositions
+from `+obj`/`+preposition` templates (excluding infinitival `:to(inf)` and
+clausal `:that(clause)` markers) and strict `with "<prep>"` sense labels.
 Wiktionary morphology pools require both explicit English etymology-template
 attestation (`compound`, `affix`, `prefix`, `suffix`) and surface transparency
 on the derived core form, excluding space-separated phrases (covered by
