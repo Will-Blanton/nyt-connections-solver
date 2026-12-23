@@ -87,8 +87,9 @@ use versioned synset keys (`wordnet:3.0:...`), FrameNet memberships use lexical
 unit keys (`framenet:1.7:lu.<ID>`), and Wiktionary memberships use numbered
 etymology or sense identifiers (`wiktionary:<version>:<pivot>:etym.<N>` or
 `wiktionary:<version>:senseid.<ID>`) when present; category, literal spelling,
-pronunciation and morphology memberships have empty `sense_keys` and record
-supporting pronunciations or derived/compound witnesses in `tags`. Pinned source
+pronunciation, morphology and YAGO encyclopedic memberships have empty
+`sense_keys` and record supporting pronunciations, derived/compound witnesses or
+YAGO entity URIs (`entity:yago:4.6:...`) in `tags`. Pinned source
 files and the local build artifact resolve evidence without adding sense vertices.
 Relation-wide limits and constraint parameters have not been specified.
 

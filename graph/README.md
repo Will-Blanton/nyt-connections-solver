@@ -2,8 +2,9 @@
 
 The graph uses Linguabase 1.1's English core vocabulary and core category
 memberships, explicit Princeton WordNet 3.0 relationships, CMUdict 0.7a
-pronunciations, Berkeley FrameNet 1.7 frames and valences, and English
-Wiktionary (Kaikki/Wiktextract) lexical records. It contains
+pronunciations, Berkeley FrameNet 1.7 frames and valences, English Wiktionary
+(Kaikki/Wiktextract) lexical records, and YAGO 4.6 Wikipedia-backed
+encyclopedic facts. It contains
 reusable written forms and relation pools, independent of historical puzzles.
 The reference inventory is [`notes/connections-categories.md`](../notes/connections-categories.md).
 
@@ -14,9 +15,9 @@ one terminal. From the repository root, use the default development environment:
 
 ```console
 nix develop -c uv run python graph/fetch.py
-nix develop -c uv run python graph/ingest.py build --artifact data/lexical-graph/core-foundational-v1.sqlite
-nix develop -c uv run python graph/ingest.py load --artifact data/lexical-graph/core-foundational-v1.sqlite --database connections
-nix develop -c uv run python graph/ingest.py verify --artifact data/lexical-graph/core-foundational-v1.sqlite --database connections
+nix develop -c uv run python graph/ingest.py build --artifact data/lexical-graph/core-yago-v1.sqlite
+nix develop -c uv run python graph/ingest.py load --artifact data/lexical-graph/core-yago-v1.sqlite --database connections
+nix develop -c uv run python graph/ingest.py verify --artifact data/lexical-graph/core-yago-v1.sqlite --database connections
 ```
 
 Fetching is explicit and verifies the hashes in `sources.json`. Existing files
@@ -75,13 +76,23 @@ evidence; `relation_type` describes semantics.
 | `alliteration` | Forms sharing the same initial consonant phoneme. Vowel onsets are excluded. |
 | `semantic_frame` | Core forms whose FrameNet 1.7 lexical units evoke the same semantic frame. |
 | `colligation` | Core forms attested with the same overt grammatical complement frame (FrameNet `Dep` prepositional `PP[...]`/`PPing[...]`, verbal `VPto`/`VPing`/`VPbrst`/`VPed`, or clausal `Sfin`/`Sinterrog`/`Swhether`/`Sforto`/`Sto` valences; or Wiktionary governed closed-class prepositions from `+obj`/`+preposition` templates and strict `with "<prep>"` sense labels). |
+| `entity_class` | Core forms matching Wikipedia-backed YAGO 4.6 entities of the same `rdf:type` class, excluding upper-ontology root superclasses and disambiguation classes. |
+| `performed_by` | Core forms matching creative works performed/starred in by the same actor or musical artist (`yago:4.6:performer:...`), or fictional characters portrayed by the same actor (`yago:4.6:character_performer:...`), kept in separate pools. |
+| `directed_by` | Core forms matching creative works directed by the same person (`schema:director`). |
+| `created_by` | Core forms matching works linked to the same author, creator, composer, lyricist or illustrator (`yago:creator`, `schema:musicBy`, `schema:lyricist`, `schema:illustrator`), keyed per role. |
+| `produced_by` | Core forms matching works produced or published by the same studio or publisher (`schema:productionCompany`, `schema:publisher`), keyed per role. |
+| `manufactured_by` | Core forms matching products or models made by the same manufacturer (`schema:manufacturer`). |
+| `appears_in` | Core forms matching characters or entities appearing in the same creative work (`yago:appearsIn`). |
+| `part_of` | Core forms matching tracks, installments or components belonging to the same album, series or whole (`yago:partOf`). |
+| `member_of` | Core forms matching people, teams or states belonging to the same band, club, league or organization (`schema:memberOf`, `yago:playsIn`), keyed per role. |
 
 This covers the recorded foundational synonym, taxonomy, part/whole, attribute,
 polysemy, homonymy, category/named-set, phrase-completion, closed/hyphenated
 compound, prefix/suffix derivation, anagram, spelling, pronunciation,
 semantic-frame and syntactic/prepositional colligation mechanisms where these
-sources supply them. Pop-culture and named-entity coverage comes from
-Linguabase `category` (`members_core`) and WordNet `instance_hyponym` /
+sources supply them. Pop-culture and named-entity coverage comes from YAGO 4.6 Wikipedia-backed
+encyclopedic facts (`entity_class` and the eight granular role families above),
+Linguabase `category` (`members_core`), and WordNet `instance_hyponym` /
 `member_meronym` (plus core phrases and affixes); Wiktionary topical categories
 are not ingested. Category pools can combine roles: their labels are retained
 rather than guessed to mean hyponymy or meronymy. Source assertions are
@@ -138,6 +149,17 @@ on the derived core form, excluding space-separated phrases (covered by
 `phrase_left_context`/`phrase_right_context`) and opaque historical fossils
 (such as `about` from `on` + `but`, or `but` from `be-` + `out`). Supporting
 derived/compound forms are retained on `RelationMembership.tags`.
+
+YAGO 4.6 pools stream `yago-4.6-facts.zip` directly from disk without unpacking
+uncompressed `.ttl` files. Trailing Wikipedia parenthetical disambiguators (such
+as ` (film)` or ` (2023 American film)`) are stripped from official English
+labels while preserving leading articles (`The`, `A`), and cleaned titles are
+matched case-insensitively to existing core vocabulary vertices without creating
+new `TextualForm` nodes. Synthetic `*_generic_instance` nodes, disambiguation
+pages/classes, and upper-ontology root superclasses (`schema:Thing`,
+`schema:Person`, etc.) are excluded. Each pool requires at least two distinct
+YAGO entities and two case-insensitively distinct core forms, with supporting
+YAGO entity URIs recorded in `entity:yago:4.6:...` edge tags.
 
 The physical [schema](../notes/synthetic-graph-schema.md) is unchanged. IDs are
 deterministic UUIDs. Memberships retain source URLs, versioned sense keys where

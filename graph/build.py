@@ -13,6 +13,7 @@ from pathlib import Path
 from framenet import framenet_pools
 from pronunciation import sound_pools
 from wiktionary import wiktionary_pools
+from yago import yago_pools
 
 ROOT = Path(__file__).resolve().parents[1]
 LINGUABASE_URL = 'https://huggingface.co/datasets/linguabase/linguabase'
@@ -237,7 +238,7 @@ def phrases_and_spelling(artifact):
     artifact.db.commit()
 
 
-def build(path, source_dir, wn, cmu_entries, fn_entries=(), wiki_records=()):
+def build(path, source_dir, wn, cmu_entries, fn_entries=(), wiki_records=(), yago_source=()):
     artifact = Artifact(path)
     files = {name: source_dir / filename for name, filename in (
         ('vocabulary', 'vocabulary.core.tsv.gz'), ('categories', 'categories.full.tsv.gz'))}
@@ -249,18 +250,21 @@ def build(path, source_dir, wn, cmu_entries, fn_entries=(), wiki_records=()):
     sound_report = sound_pools(artifact, cmu_entries)
     framenet_report = framenet_pools(artifact, fn_entries)
     wiktionary_report = wiktionary_pools(artifact, wiki_records)
+    yago_report = yago_pools(artifact, yago_source)
     artifact.db.execute('CREATE INDEX membership_text ON memberships(text)')
     report = artifact.summary() | {'wordnet_version': version, 'categories': category_report,
-        'pronunciation': sound_report, 'framenet': framenet_report, 'wiktionary': wiktionary_report,
+        'pronunciation': sound_report, 'framenet': framenet_report,
+        'wiktionary': wiktionary_report, 'yago': yago_report,
         'sources': {name: {'path': str(p.relative_to(ROOT)), 'sha256': checksum(p)} for name, p in files.items()},
         'wordnet_sha256': checksum(ROOT / 'data/nltk_data/corpora/wordnet.zip'),
         'cmudict_sha256': checksum(ROOT / 'data/nltk_data/corpora/cmudict.zip'),
         'framenet_sha256': checksum(ROOT / 'data/nltk_data/corpora/framenet_v17.zip'),
         'wiktionary_sha256': checksum(ROOT / 'data/wiktionary/raw-wiktextract-data.jsonl.gz'),
+        'yago_sha256': checksum(ROOT / 'data/yago/yago-4.6-facts.zip'),
         'pipeline_sha256': {p.name: checksum(p) for p in sorted((ROOT / 'graph').glob('*.py'))},
         'schema_sha256': {p.name: checksum(p) for p in sorted((ROOT / 'schema/arcadedb').glob('*.sql'))},
-        'identity': 'NFC, trim, English, case-sensitive; exact WordNet, FrameNet and Wiktionary form match; minimum two distinct forms per relation',
-        'scope': 'Linguabase core vocabulary/categories; WordNet pointers; phrase and spelling pools; CMUdict rhyme, homophone and alliteration; FrameNet 1.7 semantic frames and syntactic colligations; Wiktionary etymological homonyms, preposition colligations, closed/hyphenated compounds and prefix/suffix derivations. No model inference.'}
+        'identity': 'NFC, trim, English, case-sensitive vertices (CMUdict and YAGO entity titles matched case-insensitively to existing core vertices with source witnesses on edges); minimum two distinct forms per relation',
+        'scope': 'Linguabase core vocabulary/categories; WordNet pointers; phrase and spelling pools; CMUdict rhyme, homophone and alliteration; FrameNet 1.7 semantic frames and syntactic colligations; Wiktionary etymological homonyms, preposition colligations, closed/hyphenated compounds and prefix/suffix derivations; YAGO 4.6 Wikipedia-backed encyclopedic classes and role pools. No model inference.'}
     artifact.db.execute('INSERT INTO metadata VALUES(?,?)', ('build', json.dumps(report)))
     artifact.db.commit()
     artifact.db.execute('PRAGMA wal_checkpoint(TRUNCATE)')

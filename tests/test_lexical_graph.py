@@ -11,6 +11,7 @@ from arcade import database_name, stable_id, validate_artifact
 from framenet import framenet_entries, framenet_pools
 from pronunciation import sound_pools
 from wiktionary import wiktionary_pools
+from yago import yago_pools
 
 
 class Sense:
@@ -348,4 +349,57 @@ def test_wiktionary_morphology_splits_compounds_from_affixes_and_rejects_fossils
     tags = json.loads(a.db.execute('''SELECT m.tags FROM memberships m JOIN relations r ON r.id=m.relation
         WHERE r.family='compound_right_context' AND r.key='wiktionary:2026-10-30:ball' AND m.text='soft' ''').fetchone()[0])
     assert 'compound:wiktionary:soft-ball' in tags
+    a.db.close()
+
+
+def test_yago_granular_roles_case_insensitive_matching_and_character_split(tmp_path):
+    words = [
+        'dogma', 'Dogma', 'downsizing', 'The Martian', 'martian',
+        'Tom Ripley', 'Jason Bourne', 'jaws', 'Vertigo',
+    ]
+    a = artifact(tmp_path, words)
+    ttl = [
+        'yago:Matt_Damon\trdfs:label\t"Matt Damon"@en\t.',
+        'yago:Matt_Damon\trdfs:comment\t"American actor"@en\t.',
+        'yago:Dogma_film\trdfs:label\t"Dogma (film)"@en\t.',
+        'yago:Dogma_film\tschema:performer\tyago:Matt_Damon\t.',
+        'yago:Dogma_film\trdf:type\tschema:CreativeWork\t.',
+        'yago:Dogma_film\trdf:type\tyago:Buddy_film\t.',
+        'yago:Downsizing_film\trdfs:label\t"Downsizing (film)"@en\t.',
+        'yago:Downsizing_film\tschema:performer\tyago:Matt_Damon\t.',
+        'yago:Downsizing_film\trdf:type\tyago:Buddy_film\t.',
+        # Leading "The " is NOT stripped: matches "The Martian", not "martian"
+        'yago:The_Martian_film\trdfs:label\t"The Martian (film)"@en\t.',
+        'yago:The_Martian_film\tschema:performer\tyago:Matt_Damon\t.',
+        # Fictional characters must separate from creative-work performers
+        'yago:Tom_Ripley\trdfs:label\t"Tom Ripley"@en\t.',
+        'yago:Tom_Ripley\trdf:type\tyago:Fictional_Human\t.',
+        'yago:Tom_Ripley\tschema:performer\tyago:Matt_Damon\t.',
+        'yago:Jason_Bourne\trdfs:label\t"Jason Bourne"@en\t.',
+        'yago:Jason_Bourne\trdf:type\tyago:Film_Character\t.',
+        'yago:Jason_Bourne\tschema:performer\tyago:Matt_Damon\t.',
+        # Single entity matching two capitalizations (dogma/Dogma) alone must not form a pool
+        'yago:Kevin_Smith\trdfs:label\t"Kevin Smith"@en\t.',
+        'yago:Dogma_film\tschema:director\tyago:Kevin_Smith\t.',
+        # Disambiguation and generic_instance nodes must be excluded
+        'yago:Jaws_disambig\trdfs:label\t"Jaws (disambiguation)"@en\t.',
+        'yago:Jaws_disambig\trdf:type\tyago:Buddy_film\t.',
+        'yago:Vertigo_generic_instance\trdfs:label\t"Vertigo"@en\t.',
+        'yago:Vertigo_generic_instance\trdf:type\tyago:Buddy_film\t.',
+    ]
+    report = yago_pools(a, ttl)
+    assert report['matched_yago_entities'] == 5
+    # schema:CreativeWork root superclass excluded; yago:Buddy_film retained
+    assert pools(a, 'entity_class') == {
+        'yago:4.6:type:yago:Buddy_film': {'dogma', 'Dogma', 'downsizing'},
+    }
+    assert pools(a, 'performed_by') == {
+        'yago:4.6:performer:yago:Matt_Damon': {'dogma', 'Dogma', 'downsizing', 'The Martian'},
+        'yago:4.6:character_performer:yago:Matt_Damon': {'Tom Ripley', 'Jason Bourne'},
+    }
+    assert 'martian' not in pools(a, 'performed_by')['yago:4.6:performer:yago:Matt_Damon']
+    assert pools(a, 'directed_by') == {}
+    tags = json.loads(a.db.execute('''SELECT m.tags FROM memberships m JOIN relations r ON r.id=m.relation
+        WHERE r.family='performed_by' AND r.key='yago:4.6:performer:yago:Matt_Damon' AND m.text='downsizing' ''').fetchone()[0])
+    assert 'entity:yago:4.6:Downsizing_film' in tags
     a.db.close()

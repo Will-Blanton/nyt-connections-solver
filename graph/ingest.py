@@ -41,7 +41,8 @@ def main():
         cmu = CMUDictCorpusReader(ZipFilePathPointer(str(ROOT / 'data/nltk_data/corpora/cmudict.zip'), 'cmudict/'), ['cmudict'])
         fn_entries = framenet_entries(ROOT / 'data/nltk_data/corpora/framenet_v17.zip')
         wiki_records = wiktionary_records(ROOT / 'data/wiktionary/raw-wiktextract-data.jsonl.gz')
-        report = build(artifact, local(args.sources), wordnet, cmu.entries(), fn_entries, wiki_records)
+        yago_archive = ROOT / 'data/yago/yago-4.6-facts.zip'
+        report = build(artifact, local(args.sources), wordnet, cmu.entries(), fn_entries, wiki_records, yago_archive)
     else:
         if not artifact.is_file():
             raise FileNotFoundError(artifact)

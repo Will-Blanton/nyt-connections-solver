@@ -1,0 +1,272 @@
+"""YAGO 4.6 Wikipedia-backed encyclopedic pools for core vocabulary forms."""
+from __future__ import annotations
+
+import re
+import unicodedata
+import zipfile
+from collections import defaultdict
+from pathlib import Path
+
+YAGO_URL = 'https://yago-knowledge.org/'
+YAGO_VERSION = '4.6'
+DISAMBIG_SUFFIX_RE = re.compile(r'\s+\([^()]+\)$')
+UNICODE_ESCAPE_RE = re.compile(r'\\u([0-9A-Fa-f]{4})|\\U([0-9A-Fa-f]{8})')
+
+UPPER_ONTOLOGY_CLASSES = frozenset({
+    'schema:Thing', 'schema:Person', 'schema:Taxon', 'schema:Place',
+    'schema:Organization', 'schema:CreativeWork', 'schema:Event',
+    'schema:Product', 'schema:Intangible', 'schema:BioChemEntity',
+    'rdfs:Class', 'owl:Thing',
+})
+
+PREDICATE_SPECS = {
+    b'rdf:type': ('entity_class', 'type', 'Entity class'),
+    b'schema:performer': ('performed_by', 'performer', 'Works performed by'),
+    b'schema:director': ('directed_by', 'director', 'Directed by'),
+    b'yago:creator': ('created_by', 'creator', 'Created by'),
+    b'schema:musicBy': ('created_by', 'musicBy', 'Music by'),
+    b'schema:lyricist': ('created_by', 'lyricist', 'Lyrics by'),
+    b'schema:illustrator': ('created_by', 'illustrator', 'Illustrated by'),
+    b'schema:productionCompany': ('produced_by', 'productionCompany', 'Produced by'),
+    b'schema:publisher': ('produced_by', 'publisher', 'Published by'),
+    b'schema:manufacturer': ('manufactured_by', 'manufacturer', 'Manufactured by'),
+    b'yago:appearsIn': ('appears_in', 'appearsIn', 'Appears in'),
+    b'yago:partOf': ('part_of', 'partOf', 'Part of'),
+    b'schema:memberOf': ('member_of', 'memberOf', 'Member of'),
+    b'yago:playsIn': ('member_of', 'playsIn', 'Plays in'),
+}
+TARGET_PREDICATES = frozenset(PREDICATE_SPECS)
+
+
+def _normalize(text):
+    return unicodedata.normalize('NFC', text.strip())
+
+
+def _unescape_turtle(raw):
+    if '\\' not in raw:
+        return raw
+    raw = UNICODE_ESCAPE_RE.sub(
+        lambda m: chr(int(m.group(1) or m.group(2), 16)),
+        raw,
+    )
+    return (
+        raw.replace(r'\"', '"')
+        .replace(r'\t', '\t')
+        .replace(r'\n', '\n')
+        .replace(r'\\', '\\')
+    )
+
+
+def _parse_lang_literal(obj_str):
+    if obj_str.endswith('@en'):
+        lang, lit = 'en', obj_str[:-3]
+    elif obj_str.endswith('@mul'):
+        lang, lit = 'mul', obj_str[:-4]
+    else:
+        return None, None
+    if len(lit) >= 2 and lit[0] == '"' and lit[-1] == '"':
+        return lang, _normalize(_unescape_turtle(lit[1:-1]))
+    return None, None
+
+
+def _humanize_uri(uri):
+    slug = uri.split(':', 1)[-1]
+    slug = re.sub(r'_u([0-9A-Fa-f]{4})_', lambda m: chr(int(m.group(1), 16)), slug)
+    slug = re.sub(r'_Q\d+$', '', slug)
+    return _normalize(slug.replace('_', ' '))
+
+
+def _is_character_class(class_uri):
+    lowered = class_uri.casefold()
+    return 'fictional' in lowered or 'character' in lowered
+
+
+def _iter_ttl_lines(source):
+    """Stream raw UTF-8 byte lines from yago-4.6-facts.zip using 8 MiB chunks."""
+    if isinstance(source, (str, Path)):
+        with zipfile.ZipFile(source) as archive:
+            names = [n for n in archive.namelist() if n.endswith('.ttl')]
+            if not names:
+                return
+            with archive.open(names[0]) as stream:
+                carry = b''
+                while chunk := stream.read(8 * 1024 * 1024):
+                    parts = (carry + chunk).split(b'\n')
+                    carry = parts.pop()
+                    for line in parts:
+                        yield line.rstrip(b'\r')
+                if carry:
+                    yield carry.rstrip(b'\r')
+    else:
+        for line in source:
+            yield (line.encode('utf-8') if isinstance(line, str) else line).rstrip(b'\r\n')
+
+
+def yago_pools(artifact, source):
+    core_by_folded = defaultdict(list)
+    for text in artifact.forms:
+        core_by_folded[text.casefold()].append(text)
+
+    # Pass 1: identify Wikipedia-backed YAGO entities whose stripped English
+    # title matches an existing core vocabulary form (no leading-"The" stripping).
+    subj_folded = {}
+    has_en_label = set()
+    disambig_subjects = set()
+    for raw in _iter_ttl_lines(source):
+        if b'\trdfs:label\t' not in raw or b'_generic_instance\t' in raw:
+            continue
+        if not (raw.endswith(b'@en\t.') or raw.endswith(b'@mul\t.')
+                or raw.endswith(b'@en .') or raw.endswith(b'@mul .')):
+            continue
+        cols = raw.decode('utf-8', 'ignore').split('\t')
+        if len(cols) < 3:
+            continue
+        subj_b = cols[0].strip().encode('utf-8')
+        obj_str = cols[2].strip()
+        if obj_str.endswith(' .'):
+            obj_str = obj_str[:-2].strip()
+        lang, label = _parse_lang_literal(obj_str)
+        if not label:
+            continue
+        if '(disambiguation)' in label.casefold():
+            disambig_subjects.add(subj_b)
+            subj_folded.pop(subj_b, None)
+            continue
+        if subj_b in disambig_subjects or (lang == 'mul' and subj_b in has_en_label):
+            continue
+        clean = _normalize(DISAMBIG_SUFFIX_RE.sub('', label))
+        folded = clean.casefold()
+        if lang == 'en':
+            has_en_label.add(subj_b)
+        if folded in core_by_folded:
+            subj_folded[subj_b] = folded
+        elif lang == 'en':
+            subj_folded.pop(subj_b, None)
+
+    has_en_label.clear()
+    disambig_subjects.clear()
+
+    # Pass 2: stream target encyclopedic edges for matched core subjects and
+    # detect fictional-character subjects so actor roles stay separate from works.
+    raw_edges = defaultdict(lambda: defaultdict(set))
+    character_subjects = set()
+    for raw in _iter_ttl_lines(source):
+        tab1 = raw.find(b'\t')
+        if tab1 <= 0:
+            continue
+        subj_b = raw[:tab1]
+        if subj_b not in subj_folded:
+            continue
+        tab2 = raw.find(b'\t', tab1 + 1)
+        if tab2 <= tab1:
+            continue
+        pred_b = raw[tab1 + 1:tab2]
+        if pred_b not in TARGET_PREDICATES:
+            continue
+        tab3 = raw.find(b'\t', tab2 + 1)
+        obj_b = raw[tab2 + 1:tab3] if tab3 > tab2 else raw[tab2 + 1:]
+        obj_b = obj_b.rstrip(b' .\t')
+        if not obj_b or obj_b.endswith(b'_generic_instance'):
+            continue
+        if not obj_b.startswith((b'yago:', b'schema:')):
+            continue
+        obj_uri = obj_b.decode('utf-8', 'ignore')
+        if pred_b == b'rdf:type':
+            if _is_character_class(obj_uri):
+                character_subjects.add(subj_b)
+            if obj_uri in UPPER_ONTOLOGY_CLASSES or 'disambiguation' in obj_uri.casefold():
+                continue
+        raw_edges[pred_b, obj_b][subj_b].add(subj_folded[subj_b])
+
+    # Partition schema:performer into creative-work performers vs character portrayals,
+    # and retain only pools backed by >=2 distinct YAGO entities and >=2 distinct folded forms.
+    surviving = {}
+    needed_pivots = set()
+    for (pred_b, obj_b), subj_map in raw_edges.items():
+        family, role_key, title_prefix = PREDICATE_SPECS[pred_b]
+        if pred_b == b'schema:performer':
+            buckets = [
+                (role_key, title_prefix, {s: f for s, f in subj_map.items() if s not in character_subjects}),
+                ('character_performer', 'Characters portrayed by', {s: f for s, f in subj_map.items() if s in character_subjects}),
+            ]
+        else:
+            buckets = [(role_key, title_prefix, subj_map)]
+        for r_key, prefix, bucket in buckets:
+            if len(bucket) < 2:
+                continue
+            folded_set = {f for folds in bucket.values() for f in folds}
+            if len(folded_set) < 2:
+                continue
+            surviving[family, r_key, obj_b] = (prefix, bucket)
+            needed_pivots.add(obj_b)
+
+    raw_edges.clear()
+    character_subjects.clear()
+
+    # Pass 3: collect official English labels and glosses only for surviving pivots.
+    pivot_labels = {}
+    pivot_en = set()
+    pivot_comments = {}
+    if needed_pivots:
+        for raw in _iter_ttl_lines(source):
+            tab1 = raw.find(b'\t')
+            if tab1 <= 0:
+                continue
+            subj_b = raw[:tab1]
+            if subj_b not in needed_pivots:
+                continue
+            if b'\trdfs:label\t' in raw:
+                cols = raw.decode('utf-8', 'ignore').split('\t')
+                if len(cols) >= 3:
+                    obj_str = cols[2].strip()
+                    if obj_str.endswith(' .'):
+                        obj_str = obj_str[:-2].strip()
+                    lang, val = _parse_lang_literal(obj_str)
+                    if val and (lang == 'en' or subj_b not in pivot_en):
+                        pivot_labels[subj_b] = val
+                        if lang == 'en':
+                            pivot_en.add(subj_b)
+            elif b'\trdfs:comment\t' in raw and raw.endswith((b'@en\t.', b'@en .')):
+                cols = raw.decode('utf-8', 'ignore').split('\t')
+                if len(cols) >= 3:
+                    obj_str = cols[2].strip()
+                    if obj_str.endswith(' .'):
+                        obj_str = obj_str[:-2].strip()
+                    lang, val = _parse_lang_literal(obj_str)
+                    if lang == 'en' and val:
+                        pivot_comments[subj_b] = val
+
+    emitted_by_family = defaultdict(int)
+    for (family, role_key, obj_b), (prefix, bucket) in sorted(
+        surviving.items(), key=lambda item: (item[0][0], item[0][1], item[0][2])
+    ):
+        obj_uri = obj_b.decode('utf-8', 'ignore')
+        pivot_name = pivot_labels.get(obj_b) or _humanize_uri(obj_uri)
+        comment = pivot_comments.get(obj_b)
+        label = f'{prefix} — {pivot_name}: {comment}' if comment else f'{prefix} — {pivot_name}'
+        member_tags = defaultdict(set)
+        for subj_b, folds in bucket.items():
+            subj_slug = subj_b.decode('utf-8', 'ignore').split(':', 1)[-1]
+            witness = f'entity:yago:{YAGO_VERSION}:{subj_slug}'
+            for folded in folds:
+                for form in core_by_folded[folded]:
+                    member_tags[form].add(witness)
+        if len({form.casefold() for form in member_tags}) < 2:
+            continue
+        emitted_by_family[family] += 1
+        artifact.add(
+            family,
+            f'yago:{YAGO_VERSION}:{role_key}:{obj_uri}',
+            label,
+            {form: [] for form in member_tags},
+            url=YAGO_URL,
+            tag='source:yago_facts',
+            member_tags=member_tags,
+        )
+    artifact.db.commit()
+    return {
+        'version': YAGO_VERSION,
+        'matched_yago_entities': len(subj_folded),
+        'emitted_relations': dict(sorted(emitted_by_family.items())),
+        'policy': 'Wikipedia-backed YAGO 4.6 entities with trailing parenthetical disambiguators stripped (no leading-"The " stripping), matched case-insensitively to existing core vocabulary forms; synthetic *_generic_instance, disambiguation, and upper-ontology root classes excluded; character portrayals separated from creative-work performers; >=2 distinct YAGO entities and >=2 case-insensitively distinct core forms per pool.',
+    }
