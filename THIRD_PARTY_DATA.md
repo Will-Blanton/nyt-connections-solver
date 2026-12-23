@@ -1,10 +1,11 @@
 # Third-party lexical data
 
 Current graph ingestion uses Linguabase, Princeton WordNet, CMUdict, Berkeley
-FrameNet and English Wiktionary (via Kaikki/Wiktextract). Source files,
-generated pools, databases, evaluation outputs and local backups remain ignored.
-Pinned input hashes and download URLs are in [graph/sources.json](graph/sources.json);
-build reports record source, pipeline and schema hashes.
+FrameNet, English Wiktionary (via Kaikki/Wiktextract) and YAGO 4.6. Source
+files, generated pools, databases, evaluation outputs and local backups remain
+ignored. Pinned input hashes and download URLs are in
+[graph/sources.json](graph/sources.json); build reports record source, pipeline
+and schema hashes.
 
 ## Linguabase 1.1
 
@@ -83,11 +84,31 @@ forms and extracts multi-etymology `homonym` pools, governed-preposition
 pools. The optional solver feature builder separately extracts compact headword
 phrase completions.
 
+## YAGO 4.6 Knowledge Base
+
+Credit: **YAGO Project (Télécom Paris and Max Planck Institute for
+Informatics)**, derived from **Wikidata** (CC0 1.0) and **Schema.org**
+(CC BY-SA).
+
+- Project and release directory: <https://yago-knowledge.org/data/yago4.6/>
+- Declared license: [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) (inheriting Schema.org's Creative Commons Attribution-ShareAlike requirement)
+- Reference paper: Fabian M. Suchanek et al., *"YAGO 4.5: A Large and Clean Knowledge Base with a Rich Taxonomy"*, SIGIR 2024
+
+Changes made in this repository: [graph/yago.py](graph/yago.py) streams
+`yago-4.6-facts.zip` (`2026-08-03`) directly from disk, strips trailing
+Wikipedia parenthetical disambiguators from English labels without removing
+leading articles, matches entities case-insensitively to existing core
+vocabulary vertices while excluding synthetic `*_generic_instance` and
+disambiguation nodes, and extracts granular encyclopedic relation pools
+(`entity_class`, `performed_by`, `directed_by`, `created_by`, `produced_by`,
+`manufactured_by`, `appears_in`, `part_of`, `member_of`) retaining YAGO entity
+URIs in membership evidence tags.
+
 ## Combined graph and ShareAlike distribution notice
 
 Generated artifacts and databases remain local and gitignored by default. If you
 publicly distribute derived relation pools, database exports or generated puzzle
-datasets that incorporate CC BY-SA source material (currently English Wiktionary,
-and planned YAGO additions), distribute the adapted dataset under
+datasets that incorporate CC BY-SA source material (currently English Wiktionary
+and YAGO 4.6), distribute the adapted dataset under
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) and include the
 source credits, license links and modification summaries recorded in this file.

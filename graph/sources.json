@@ -1,5 +1,5 @@
 {
-  "release": "Linguabase 1.1, Princeton WordNet 3.0, CMUdict 0.7a, FrameNet 1.7 and Kaikki Wiktionary (2026-10-30)",
+  "release": "Linguabase 1.1, Princeton WordNet 3.0, CMUdict 0.7a, FrameNet 1.7, Kaikki Wiktionary (2026-10-30) and YAGO 4.6 (2026-08-03)",
   "files": [
     {
       "path": "data/nltk_data/corpora/cmudict.zip",
@@ -30,6 +30,11 @@
       "path": "data/nltk_data/corpora/wordnet.zip",
       "url": "https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/corpora/wordnet.zip",
       "sha256": "cbda5ea6eef7f36a97a43d4a75f85e07fccbb4f23657d27b4ccbc93e2646ab59"
+    },
+    {
+      "path": "data/yago/yago-4.6-facts.zip",
+      "url": "https://yago-knowledge.org/data/yago4.6/yago-4.6-facts.zip",
+      "sha256": "f9b57f355f0b1f8bf5b968ac20f33778fce2b521c675c5a7d28f0afd4f1c14b1"
     }
   ]
 }
