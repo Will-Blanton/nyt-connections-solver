@@ -19,12 +19,14 @@ from tiers import (  # noqa: E402
     DEFAULT_MAX_POOL_DEGREE,
     DEFAULT_VOCAB_PATH,
     MAX_COMPOSITIONAL_TARGET_RANK,
+    MIN_BLUE_MEMBER_SITELINKS,
     TIER_MAX_CORE_RANK,
     TIER_ORDER,
     TIERS,
     UNBOUNDED_POOL_FAMILIES,
     FamiliarityIndex,
     base_pool_key,
+    extract_max_sitelinks,
     extract_target_witnesses,
     is_compositional,
     is_function_word,
@@ -73,6 +75,7 @@ def _pick_group_tiles(
     rng: random.Random,
     max_pool_degree: int = DEFAULT_MAX_POOL_DEGREE,
     max_target_rank: int = MAX_COMPOSITIONAL_TARGET_RANK,
+    min_blue_sitelinks: int = MIN_BLUE_MEMBER_SITELINKS,
     exclude_words: set[str] | None = None,
 ) -> tuple[list[str], dict[str, str], list[dict]] | None:
     """Pick 4 familiar, distinct, non-colliding tiles from a relation's member list."""
@@ -106,6 +109,10 @@ def _pick_group_tiles(
             continue
         if is_self_referential(text, label):
             continue
+        if tier == 'blue' and min_blue_sitelinks > 0:
+            sl = extract_max_sitelinks(row.get('tags'))
+            if sl is not None and sl < min_blue_sitelinks:
+                continue
         if any(stem_or_token_collision(text, prev) for prev in placed_words):
             continue
         score, rank = familiarity.get(text)

@@ -34,7 +34,6 @@ TIERS: dict[str, tuple[str, ...]] = {
         'pertainym',
         'semantic_frame',
         'colligation',
-        'topic_domain',
         'region_domain',
         'category',
     ),
@@ -44,11 +43,9 @@ TIERS: dict[str, tuple[str, ...]] = {
         'performed_by',
         'directed_by',
         'created_by',
-        'produced_by',
         'manufactured_by',
         'appears_in',
         'part_of',
-        'member_of',
         'capital_city',
     ),
     'purple': (
@@ -94,10 +91,15 @@ FUNCTION_WORDS = frozenset({
     'a', 'an', 'the', 'in', 'on', 'at', 'to', 'of', 'for', 'by', 'with', 'from',
     'as', 'into', 'onto', 'upon', 'out', 'up', 'down', 'off', 'over', 'under',
     'is', 'am', 'are', 'was', 'were', 'be', 'been', 'being',
-    'and', 'or', 'but', 'if', 'nor', 'so', 'yet',
+    'do', 'does', 'did', 'has', 'have', 'had',
+    'can', 'could', 'will', 'would', 'shall', 'should', 'may', 'might', 'must',
+    'and', 'or', 'but', 'if', 'nor', 'so', 'yet', 'though', 'although', 'unless',
+    'however', 'either', 'neither', 'also', 'than', 'then', 'while', 'not',
+    'very', 'just', 'too',
     'it', 'its', 'he', 'him', 'his', 'she', 'her', 'hers', 'we', 'us', 'our',
     'they', 'them', 'their', 'me', 'my', 'you', 'your',
     'this', 'that', 'these', 'those', 'who', 'whom', 'whose', 'which', 'what',
+    'where', 'when', 'why', 'how',
 })
 
 # Default familiarity ceilings (Linguabase core_rank, 1 = most familiar).
@@ -110,6 +112,10 @@ TIER_MAX_CORE_RANK = {
 
 # Hidden targets inside compositional Purple pools must also be familiar words.
 MAX_COMPOSITIONAL_TARGET_RANK = 30_000
+
+# Minimum Wikipedia sitelinks on individual YAGO Blue member works/entities
+# (filters out minor TV guest credits / obscure works under famous pivots).
+MIN_BLUE_MEMBER_SITELINKS = 25
 
 DEFAULT_MAX_POOL_DEGREE = 150
 UNBOUNDED_POOL_FAMILIES = frozenset({'orthographic_pattern'})
@@ -154,6 +160,22 @@ def extract_target_witnesses(tags: list[str] | None) -> tuple[str, ...]:
     if not tags:
         return ()
     return tuple(sorted(t[len('target:'):] for t in tags if t.startswith('target:')))
+
+
+def extract_max_sitelinks(tags: list[str] | None) -> int | None:
+    """Return the highest sitelinks:<N> tag value on an edge, or None if absent."""
+    if not tags:
+        return None
+    best = None
+    for t in tags:
+        if t.startswith('sitelinks:'):
+            try:
+                val = int(t[len('sitelinks:'):])
+            except ValueError:
+                continue
+            if best is None or val > best:
+                best = val
+    return best
 
 
 def extract_label_pivot(label: str) -> str | None:

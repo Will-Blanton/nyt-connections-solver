@@ -39,7 +39,8 @@ nix develop -c uv run --with pytest python -m pytest -q --basetemp data/.pytest-
 1. **Four tiers & four distinct `relation_type` values:** Every puzzle selects one
    pool each from `yellow`, `green`, `blue`, and `purple` with four distinct
    `relation_type` values (stratified by `relation_type` so high-volume families
-   do not drown out rarer ones; `usage_domain` is excluded). The chain walk
+   do not drown out rarer ones; `usage_domain`, `topic_domain`, `member_of`, and
+   `produced_by` are excluded after the 100-puzzle diagnostic audit). The chain walk
    starts with `blue` and `purple` and prioritizes unbridged tiers so 5-for-4
    bridges are distributed across Blue/Purple rather than piling onto
    Yellow/Green. Boards are displayed in ALL CAPS.
@@ -52,12 +53,14 @@ nix develop -c uv run --with pytest python -m pytest -q --basetemp data/.pytest-
    starting with subject pronouns (`I disagree`, `you know`) are excluded.
    `rhyme` groups additionally require `>= 3` distinct 3-letter spelling endings
    to avoid visually trivial rhymes (`CORRECTS/DETECTS/NEGLECTS/SUSPECTS`).
-4. **Blue proper-noun capitalization & self-reference blocking:** When a Blue pool
-   has `>= 4` capitalized `TextualForm` members (e.g. `Human Biblical Figure`),
-   only capitalized forms are eligible so lowercase common-word homographs (`put`,
-   `salmon`) do not hijack frequency ranking. Tiles matching the relation's own
-   label pivot (e.g. `athlete` inside `Works performed by — Athlete (band)`) are
-   excluded.
+4. **Blue proper-noun capitalization, work sitelinks, & self-reference blocking:**
+   When a Blue pool has `>= 4` capitalized `TextualForm` members (e.g. `Human
+   Biblical Figure`), only capitalized forms are eligible so lowercase
+   common-word homographs (`put`, `salmon`) do not hijack frequency ranking.
+   YAGO Blue member edges carrying `sitelinks:<N>` tags must meet
+   `sitelinks >= 25` to filter out minor credits/guest episodes under famous
+   pivots. Tiles matching the relation's own label pivot (e.g. `athlete` inside
+   `Works performed by — Athlete (band)`) are excluded.
 5. **Compositional witness quality:** Every compositional Purple group (`*_of_set`,
    `*_to_set`) requires 4 distinct `target:<word>` witnesses, and both the outer
    tile and its hidden target must pass Linguabase familiarity cutoffs. Two

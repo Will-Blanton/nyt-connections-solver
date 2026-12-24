@@ -108,6 +108,33 @@ def test_blue_proper_noun_pool_prefers_capitalized_and_blocks_homographs():
     assert 'put' not in tiles and 'salmon' not in tiles
 
 
+def test_blue_work_sitelinks_floor_filters_minor_credits():
+    fam = _stub_familiarity({
+        'Harry Potter': 500, 'Thriller': 1000, 'Beat It': 1500, 'Bad': 200,
+        'Billie Jean': 2000, 'Minor Credit': 300,
+    })
+    members = [
+        {'text': 'Thriller', 'tags': ['sitelinks:80']},
+        {'text': 'Beat It', 'tags': ['sitelinks:35']},
+        {'text': 'Bad', 'tags': ['sitelinks:40']},
+        {'text': 'Billie Jean', 'tags': ['sitelinks:55']},
+        {'text': 'Minor Credit', 'tags': ['sitelinks:12']},
+    ]
+    picked = _pick_group_tiles(
+        members,
+        relation_type='performed_by',
+        label='Works performed by — Michael Jackson',
+        tier='blue',
+        used_folded=set(),
+        placed_words=[],
+        familiarity=fam,
+        rng=random.Random(3),
+    )
+    assert picked is not None
+    assert 'Minor Credit' not in picked[0]
+    assert set(picked[0]) == {'Thriller', 'Beat It', 'Bad', 'Billie Jean'}
+
+
 def test_compositional_pool_requires_familiar_inner_targets():
     fam = _stub_familiarity({
         # Outer words are all familiar, but inner targets 'lilt' and 'lapse' are obscure (>30k)
