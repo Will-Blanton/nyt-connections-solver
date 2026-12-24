@@ -222,6 +222,8 @@ def phrases_and_spelling(artifact):
             anagrams[''.join(sorted(folded))][text] = []
             if len(folded) > 1 and folded == folded[::-1]:
                 spelling['palindrome'][text] = []
+            if len(folded) > 1 and folded[0] == folded[1]:
+                spelling['initial_double_letters'][text] = []
             if re.search(r'(.)\1(.)\2', folded):
                 spelling['consecutive_double_letters'][text] = []
     for (family, context), pool in phrases.items():

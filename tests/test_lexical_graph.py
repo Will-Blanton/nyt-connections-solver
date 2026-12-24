@@ -122,12 +122,14 @@ def test_inverse_entailment_keeps_pivot_out(tmp_path):
 
 def test_phrase_direction_and_exact_anagrams(tmp_path):
     words = ['prime minister', 'prime number', 'prime', 'minister', 'number',
-             'red ball', 'blue ball', 'red', 'blue', 'ball', 'rat', 'art', 'Rat', 'r-at']
+             'red ball', 'blue ball', 'red', 'blue', 'ball', 'rat', 'art', 'Rat', 'r-at',
+             'llama', 'ooze']
     a = artifact(tmp_path, words)
     phrases_and_spelling(a)
     assert pools(a, 'phrase_left_context')['linguabase:1.1:prime'] == {'minister', 'number'}
     assert pools(a, 'phrase_right_context')['linguabase:1.1:ball'] == {'red', 'blue'}
     assert pools(a, 'anagram')['art'] == {'rat', 'art', 'Rat'}
+    assert pools(a, 'orthographic_pattern')['initial_double_letters'] == {'llama', 'ooze'}
     a.db.close()
 
 
