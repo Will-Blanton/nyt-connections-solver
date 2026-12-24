@@ -15,9 +15,9 @@ one terminal. From the repository root, use the default development environment:
 
 ```console
 nix develop -c uv run python graph/fetch.py
-nix develop -c uv run python graph/ingest.py build --artifact data/lexical-graph/core-yago-v1.sqlite
-nix develop -c uv run python graph/ingest.py load --artifact data/lexical-graph/core-yago-v1.sqlite --database connections
-nix develop -c uv run python graph/ingest.py verify --artifact data/lexical-graph/core-yago-v1.sqlite --database connections
+nix develop -c uv run python graph/ingest.py build --artifact data/lexical-graph/core-filtered-v1.sqlite
+nix develop -c uv run python graph/ingest.py load --artifact data/lexical-graph/core-filtered-v1.sqlite --database connections
+nix develop -c uv run python graph/ingest.py verify --artifact data/lexical-graph/core-filtered-v1.sqlite --database connections
 ```
 
 Fetching is explicit and verifies the hashes in `sources.json`. Existing files
@@ -106,11 +106,19 @@ tables and model inference are outside this population.
 ## Identity and verification
 
 Identity uses NFC and trims surrounding whitespace, preserving case,
-punctuation and interior spacing. WordNet lemmas match exactly after underscores
-become spaces; stemming and case folding do not assign additional senses.
-Every word comes from the core list. Phrase fixed contexts need not themselves
-be graph words; the complete phrase and variable member must be in core. All
-space boundaries in phrases are considered.
+punctuation and interior spacing. Before ingestion, `TextualForm` admission
+filters the Linguabase core list to Connections-playable tile strings: one or
+two space-separated tokens containing Unicode alphanumerics and standard tile
+punctuation (`-`, `'`, `’`, `.`, `&`, `/`), excluding commas (such as
+`"Columbus, Ohio"`), parentheses, non-tile symbols (`!`, `?`, `*`, `+`, `%`,
+`:`, `=`, `$`, `#`), and bound-affix headwords (`-able`, `-itis`). Dotted
+initialisms (`D.C.`, `U.S.`) ensure their undotted counterparts (`DC`, `US`) are
+also admitted. WordNet lemmas match exactly after underscores become spaces;
+stemming and case folding do not assign additional senses. Phrase fixed contexts
+need not themselves be graph vertices: full multiword core phrases still supply
+`phrase_left_context`/`phrase_right_context` templates whenever the completing
+variable member is an admitted `TextualForm`. All space boundaries in phrases
+are considered.
 
 Every pool has at least two distinct forms. Two- and three-member pools remain
 available as distractors; four or more is eligibility, not a quality guarantee.

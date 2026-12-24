@@ -36,7 +36,9 @@ Merely encountering an existing form during a reindex does not change
 
 - Puzzle or dataset membership.
 - Sense, phrase/proper-noun classification, or other contextual types.
-- Corpus frequency or occurrence counts. Filtering based on these happens
+- Corpus frequency or occurrence counts. Filtering based on these — as well as
+  tile-shape pre-filtering (restricting `TextualForm` vertices to 1–2 word
+  strings without commas, non-tile symbols, or bound-affix hyphens) — happens
   before graph ingestion.
 - A single source identifier. Provenance can be multi-source and remains a
   future relationship/evidence concern.

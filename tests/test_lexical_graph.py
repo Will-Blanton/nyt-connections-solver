@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'graph'))
-from build import Artifact, category_members, normalize, phrases_and_spelling, wordnet
+from build import Artifact, category_members, is_playable_form, normalize, phrases_and_spelling, vocabulary, wordnet
 from arcade import database_name, stable_id, validate_artifact
 from framenet import framenet_entries, framenet_pools
 from pronunciation import sound_pools
@@ -456,4 +456,41 @@ def test_yago_capital_cities_group_by_polity_type_and_recover_comma_places(tmp_p
         'yago:4.6:capital_of_type:yago:U_S_state': {'Austin', 'Lincoln', 'lincoln'},
         'yago:4.6:capital_of_polity:yago:South_Africa': {'Pretoria', 'Cape Town'},
     }
+    a.db.close()
+
+
+def test_vocabulary_tile_filter_drops_commas_long_phrases_and_adds_undotted_initialisms(tmp_path):
+    import gzip
+    tsv = tmp_path / 'vocabulary.core.tsv.gz'
+    rows = [
+        'word\tin_core\n',
+        'Columbus\ttrue\n',
+        'Ohio\ttrue\n',
+        'Columbus, Ohio\ttrue\n',
+        'D.C.\ttrue\n',
+        'M.D.\ttrue\n',
+        'café\ttrue\n',
+        '.com\ttrue\n',
+        'rock & roll\ttrue\n',
+        'prime minister\ttrue\n',
+        'out of bounds\ttrue\n',
+        'out of sight\ttrue\n',
+        'bounds\ttrue\n',
+        'sight\ttrue\n',
+        '-ology\ttrue\n',
+        '401(k)\ttrue\n',
+        '100%\ttrue\n',
+    ]
+    with gzip.open(tsv, 'wt', encoding='utf-8') as f:
+        f.writelines(rows)
+    a = Artifact(tmp_path / 'filtered.sqlite')
+    rep = vocabulary(a, tsv)
+    assert is_playable_form('Columbus') and is_playable_form('prime minister') and is_playable_form('café')
+    assert not is_playable_form('Columbus, Ohio') and not is_playable_form('rock & roll')
+    assert not is_playable_form('-ology') and not is_playable_form('401(k)')
+    assert {'Columbus', 'Ohio', 'D.C.', 'DC', 'M.D.', 'MD', 'café', '.com', 'prime minister', 'bounds', 'sight'} == a.forms
+    assert rep['undotted_initialisms_added'] == 2
+    # Multiword core phrases (>2 words) still license phrase completions for <=2-word vertices
+    phrases_and_spelling(a)
+    assert pools(a, 'phrase_left_context')['linguabase:1.1:out of'] == {'bounds', 'sight'}
     a.db.close()

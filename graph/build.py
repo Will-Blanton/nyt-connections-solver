@@ -18,10 +18,27 @@ from yago import yago_pools
 ROOT = Path(__file__).resolve().parents[1]
 LINGUABASE_URL = 'https://huggingface.co/datasets/linguabase/linguabase'
 WORDNET_URL = 'https://wordnet.princeton.edu/'
+ALLOWED_TILE_PUNCT = frozenset({'-', "'", '’', '.', '&', '/'})
+DOTTED_INITIALISM_RE = re.compile(r'^(?:[A-Za-z]\.){2,}$')
 
 
 def normalize(text):
     return unicodedata.normalize('NFC', text.strip())
+
+
+def is_playable_form(text):
+    """Restrict TextualForm vertices to <=2-word Connections-style tile strings."""
+    if not text or '  ' in text:
+        return False
+    tokens = text.split(' ')
+    if not (1 <= len(tokens) <= 2):
+        return False
+    for token in tokens:
+        if not token or token[0] == '-' or token[-1] == '-':
+            return False
+        if not any(ch.isalnum() for ch in token):
+            return False
+    return all(ch.isalnum() or ch == ' ' or ch in ALLOWED_TILE_PUNCT for ch in text)
 
 
 def checksum(path):
@@ -48,6 +65,7 @@ class Artifact:
             CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
         self.forms = set()
+        self.core_phrases = set()
 
     def add(self, family, key, label, members, *, url, tag, member_tags=None):
         # members maps written forms to supporting source senses, where present.
@@ -81,13 +99,34 @@ class Artifact:
 
 
 def vocabulary(artifact, path):
+    raw_core = dropped = 0
+    raw_admitted = set()
+    dotted_aliases = set()
     with gzip.open(path, 'rt', encoding='utf-8', newline='') as stream:
         for row in csv.DictReader(stream, delimiter='\t'):
             text = normalize(row['word'])
-            if text and row['in_core'].lower() == 'true':
-                artifact.forms.add(text)
+            if not text or row['in_core'].lower() != 'true':
+                continue
+            raw_core += 1
+            if ' ' in text:
+                artifact.core_phrases.add(text)
+            if is_playable_form(text):
+                raw_admitted.add(text)
+                if DOTTED_INITIALISM_RE.match(text):
+                    dotted_aliases.add(text.replace('.', ''))
+            else:
+                dropped += 1
+    added_aliases = dotted_aliases - raw_admitted
+    artifact.forms = raw_admitted | dotted_aliases
     artifact.db.executemany('INSERT INTO forms(text) VALUES(?)', ((w,) for w in sorted(artifact.forms)))
     artifact.db.commit()
+    return {
+        'raw_core_forms': raw_core,
+        'admitted_forms': len(artifact.forms),
+        'dropped_non_tile_forms': dropped,
+        'undotted_initialisms_added': len(added_aliases),
+        'policy': '1-2 space-separated tokens; Unicode alphanumerics plus standard tile punctuation (- \' ’ . & /); commas, non-tile symbols and leading/trailing hyphen affixes excluded; dotted initialisms (e.g. D.C.) ensure undotted forms (DC) exist.',
+    }
 
 
 def category_members(raw, forms):
@@ -206,7 +245,8 @@ def phrases_and_spelling(artifact):
     phrases = defaultdict(dict)
     anagrams = defaultdict(dict)
     spelling = defaultdict(dict)
-    for text in sorted(artifact.forms):
+    phrase_sources = artifact.core_phrases or artifact.forms
+    for text in sorted(phrase_sources):
         words = text.split(' ')
         if len(words) > 1 and all(words):
             for i in range(1, len(words)):
@@ -215,6 +255,7 @@ def phrases_and_spelling(artifact):
                     phrases['phrase_left_context', left][right] = []
                 if left in artifact.forms:
                     phrases['phrase_right_context', right][left] = []
+    for text in sorted(artifact.forms):
         # Anagrams preserve all characters except case; phrases and punctuation
         # are excluded rather than silently stripped to manufacture word forms.
         if text.isalpha():
@@ -244,8 +285,8 @@ def build(path, source_dir, wn, cmu_entries, fn_entries=(), wiki_records=(), yag
     artifact = Artifact(path)
     files = {name: source_dir / filename for name, filename in (
         ('vocabulary', 'vocabulary.core.tsv.gz'), ('categories', 'categories.full.tsv.gz'))}
-    vocabulary(artifact, files['vocabulary'])
-    print(f'Core vocabulary: {len(artifact.forms)} forms', flush=True)
+    vocab_report = vocabulary(artifact, files['vocabulary'])
+    print(f'Core vocabulary: {len(artifact.forms)} playable forms (from {vocab_report["raw_core_forms"]} raw core entries)', flush=True)
     category_report = categories(artifact, files['categories'])
     version = wordnet(artifact, wn)
     phrases_and_spelling(artifact)
@@ -254,7 +295,7 @@ def build(path, source_dir, wn, cmu_entries, fn_entries=(), wiki_records=(), yag
     wiktionary_report = wiktionary_pools(artifact, wiki_records)
     yago_report = yago_pools(artifact, yago_source)
     artifact.db.execute('CREATE INDEX membership_text ON memberships(text)')
-    report = artifact.summary() | {'wordnet_version': version, 'categories': category_report,
+    report = artifact.summary() | {'wordnet_version': version, 'vocabulary': vocab_report, 'categories': category_report,
         'pronunciation': sound_report, 'framenet': framenet_report,
         'wiktionary': wiktionary_report, 'yago': yago_report,
         'sources': {name: {'path': str(p.relative_to(ROOT)), 'sha256': checksum(p)} for name, p in files.items()},
@@ -265,7 +306,7 @@ def build(path, source_dir, wn, cmu_entries, fn_entries=(), wiki_records=(), yag
         'yago_sha256': checksum(ROOT / 'data/yago/yago-4.6-facts.zip'),
         'pipeline_sha256': {p.name: checksum(p) for p in sorted((ROOT / 'graph').glob('*.py'))},
         'schema_sha256': {p.name: checksum(p) for p in sorted((ROOT / 'schema/arcadedb').glob('*.sql'))},
-        'identity': 'NFC, trim, English, case-sensitive vertices (CMUdict and YAGO entity titles matched case-insensitively to existing core vertices with source witnesses on edges); minimum two distinct forms per relation',
+        'identity': 'NFC, trim, English, <=2-word tile-filtered case-sensitive vertices (commas/non-tile punctuation excluded; dotted initialisms paired with undotted forms; CMUdict and YAGO entity titles matched case-insensitively to existing vertices with source witnesses on edges); minimum two distinct forms per relation',
         'scope': 'Linguabase core vocabulary/categories; WordNet pointers; phrase and spelling pools; CMUdict rhyme, homophone and alliteration; FrameNet 1.7 semantic frames and syntactic colligations; Wiktionary sense synonyms, en:* topical categories, etymological homonyms, preposition colligations, closed/hyphenated compounds and prefix/suffix derivations; YAGO 4.6 Wikipedia-backed encyclopedic classes, capital cities and role pools. No model inference.'}
     artifact.db.execute('INSERT INTO metadata VALUES(?,?)', ('build', json.dumps(report)))
     artifact.db.commit()
