@@ -89,6 +89,7 @@ evidence; `relation_type` describes semantics.
 | `homophone_of_set` | Non-acronym single-word forms outside a concrete/named base pool (size 4..80) that are CMUdict homophones of at least four distinct members of that base pool. |
 | `prefix_of_set` | Non-acronym single-word forms outside a concrete/named base pool (size 4..80) beginning with a >=3-letter member of that pool (plus >=2 trailing letters), excluding chained inflection/derivation suffixes, silent-`e` inflections, WordNet `morphy` lemmas, multi-hop Wiktionary compounds/derivations, productive prefixes, and hyper-frequent stems (>120 matches), across >=4 distinct base targets. |
 | `suffix_of_set` | Non-acronym single-word forms outside a concrete/named base pool (size 4..80) ending with a >=3-letter member of that pool (plus >=2 leading letters), excluding chained productive prefixes, WordNet `morphy` lemmas, multi-hop Wiktionary compounds/derivations, inflection suffixes, and hyper-frequent endings (>120 matches), across >=4 distinct base targets. |
+| `infix_of_set` | Non-acronym single-word forms outside a concrete/named base pool (size 4..80) strictly containing a >=4-letter member of that pool (>=1 letter on both sides), excluding inflectional tails (`-s`, `-es`, `-ed`, `-er`, `-ers`, `-ing`, `-d`, `-r`, `-st`), circumfixes, boundary-word affix inflections, morphologically related pairs, and targets exceeding 40 matches, across >=4 distinct base targets. |
 | `letter_add_to_set` | Non-acronym single-word forms outside a concrete/named base pool (size 4..80) formed by inserting one letter into a >=4-letter member of that pool (excluding trivial trailing `-s`/`-d`/`-r`/`-y`/`-n` inflections and morphologically related pairs), across >=4 distinct base targets. |
 | `letter_drop_to_set` | Non-acronym single-word forms (>=4 letters) outside a concrete/named base pool (size 4..80) formed by deleting one letter from a >=5-letter member of that pool (excluding trivial trailing `-s`/`-d`/`-r`/`-y`/`-n` drops and morphologically related pairs), across >=4 distinct base targets. |
 | `initial_swap_to_set` | Non-acronym single-word forms (>=4 letters) outside a concrete/named base pool (size 4..80) formed by changing the initial letter of a member of that pool (excluding morphologically related pairs), across >=4 distinct base targets. |
@@ -108,7 +109,7 @@ rather than guessed to mean hyponymy or meronymy. Source assertions are
 accepted without LLM filtering, quality scores or a familiarity cutoff.
 
 These are not inferred from spelling or broad association. Derived compositional
-layers (`homophone_of_set`, `prefix_of_set`, `suffix_of_set`,
+layers (`homophone_of_set`, `prefix_of_set`, `suffix_of_set`, `infix_of_set`,
 `letter_add_to_set`, `letter_drop_to_set`, `initial_swap_to_set`,
 `anagram_of_set`, `reversal_of_set`) operate
 deterministically over bounded concrete/named base pools (4..80 members),

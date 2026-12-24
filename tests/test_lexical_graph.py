@@ -647,3 +647,26 @@ def test_anagram_and_reversal_of_set_compositions(tmp_path):
         WHERE r.family='reversal_of_set' AND m.text='mar' ''').fetchone()[0])
     assert 'target:ram' in rev_tags
     a.db.close()
+
+
+def test_infix_of_set_excludes_inflection_tails_and_boundary_compounds(tmp_path):
+    words = [
+        'china', 'peru', 'russia', 'spain',
+        'echinacea', 'superunleaded', 'prussian', 'mispainted',
+        # Pluralized/inflected tails and boundary compounds must be excluded
+        'inchinas', 'perus', 'prussia', 'unspained', 'hayspain', 'hayspains',
+    ]
+    a = artifact(tmp_path, words)
+    a.add('category', 'linguabase:1.1:Nations', 'Nations',
+          {w: [] for w in ('china', 'peru', 'russia', 'spain')},
+          url='lb', tag='source:members_core')
+    composition_pools(a)
+    assert pools(a, 'infix_of_set') == {
+        'derived:category:linguabase:1.1:Nations': {
+            'echinacea', 'superunleaded', 'prussian', 'mispainted',
+        },
+    }
+    tags = json.loads(a.db.execute('''SELECT m.tags FROM memberships m JOIN relations r ON r.id=m.relation
+        WHERE r.family='infix_of_set' AND m.text='echinacea' ''').fetchone()[0])
+    assert 'target:china' in tags
+    a.db.close()

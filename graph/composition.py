@@ -21,7 +21,9 @@ BASE_FAMILIES = (
 MIN_BASE_SIZE = 4
 MAX_BASE_SIZE = 80
 MAX_SUBSTRING_TARGET_FANOUT = 120
+MAX_INFIX_TARGET_FANOUT = 40
 TRIVIAL_TRAILING_EDITS = frozenset({'s', 'd', 'r', 'y', 'n'})
+INFIX_INFLECTION_TAILS = frozenset({'s', 'es', 'ed', 'er', 'ers', 'ing', 'ings', 'd', 'r', 'rs', 'st'})
 
 INFLECTION_AND_DERIVATION_SUFFIXES = frozenset({
     's', 'es', 'ed', 'er', 'ers', 'est', 'ing', 'ings', 'ly', 'y',
@@ -266,6 +268,39 @@ def _build_affix_substring_indexes(alpha_by_folded, target_vocab, related):
     return pref_hits, suff_hits
 
 
+def _build_infix_substring_index(alpha_by_folded, target_vocab, related):
+    infix_raw = defaultdict(set)
+    for wf, forms in alpha_by_folded.items():
+        n = len(wf)
+        if n < 6:
+            continue
+        # Strictly interior substring: pre (>=1 char) + target (>=4 chars) + rem (>=1 char)
+        for start in range(1, n - 4):
+            for end in range(start + 4, n):
+                target = wf[start:end]
+                if target not in target_vocab:
+                    continue
+                if target in PRODUCTIVE_PREFIXES or target in INFLECTION_AND_DERIVATION_SUFFIXES:
+                    continue
+                pre, rem = wf[:start], wf[end:]
+                if rem in INFIX_INFLECTION_TAILS:
+                    continue
+                if _is_prefix_chain(pre) and _is_suffix_chain(rem, target.endswith('e')):
+                    continue
+                if _is_suffix_chain(rem, target.endswith('e')) and wf[:end] in alpha_by_folded:
+                    continue
+                if _is_prefix_chain(pre) and wf[start:] in alpha_by_folded:
+                    continue
+                if (wf, target) in related:
+                    continue
+                infix_raw[target].update(forms)
+
+    return {
+        t: words for t, words in infix_raw.items()
+        if len({w.casefold() for w in words}) <= MAX_INFIX_TARGET_FANOUT
+    }
+
+
 def _build_letter_edit_indexes(alpha_by_folded, target_vocab, related):
     add_hits = defaultdict(set)
     drop_hits = defaultdict(set)
@@ -337,6 +372,9 @@ def composition_pools(artifact, wn=None, *, min_targets=4):
     pref_hits, suff_hits = _build_affix_substring_indexes(
         alpha_by_folded, target_vocab, related
     )
+    infix_hits = _build_infix_substring_index(
+        alpha_by_folded, target_vocab, related
+    )
     add_hits, drop_hits, swap_hits = _build_letter_edit_indexes(
         alpha_by_folded, target_vocab, related
     )
@@ -367,6 +405,14 @@ def composition_pools(artifact, wn=None, *, min_targets=4):
         'Ending with members of',
         base_pools,
         suff_hits,
+        min_targets=min_targets,
+    )
+    infix_emitted = _emit_compositions(
+        artifact,
+        'infix_of_set',
+        'Containing members of',
+        base_pools,
+        infix_hits,
         min_targets=min_targets,
     )
     add_emitted = _emit_compositions(
@@ -418,6 +464,7 @@ def composition_pools(artifact, wn=None, *, min_targets=4):
             'homophone_of_set': homophone_emitted,
             'prefix_of_set': prefix_emitted,
             'suffix_of_set': suffix_emitted,
+            'infix_of_set': infix_emitted,
             'letter_add_to_set': add_emitted,
             'letter_drop_to_set': drop_emitted,
             'initial_swap_to_set': swap_emitted,
