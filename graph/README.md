@@ -92,6 +92,8 @@ evidence; `relation_type` describes semantics.
 | `letter_add_to_set` | Non-acronym single-word forms outside a concrete/named base pool (size 4..80) formed by inserting one letter into a >=4-letter member of that pool (excluding trivial trailing `-s`/`-d`/`-r`/`-y`/`-n` inflections and morphologically related pairs), across >=4 distinct base targets. |
 | `letter_drop_to_set` | Non-acronym single-word forms (>=4 letters) outside a concrete/named base pool (size 4..80) formed by deleting one letter from a >=5-letter member of that pool (excluding trivial trailing `-s`/`-d`/`-r`/`-y`/`-n` drops and morphologically related pairs), across >=4 distinct base targets. |
 | `initial_swap_to_set` | Non-acronym single-word forms (>=4 letters) outside a concrete/named base pool (size 4..80) formed by changing the initial letter of a member of that pool (excluding morphologically related pairs), across >=4 distinct base targets. |
+| `anagram_of_set` | Non-acronym single-word forms (>=4 letters) outside a concrete/named base pool (size 4..80) that are exact letter-multiset anagrams of a member of that pool (excluding morphologically related pairs), across >=4 distinct base targets. |
+| `reversal_of_set` | Non-acronym single-word forms (>=3 letters) outside a concrete/named base pool (size 4..80) formed by spelling a non-palindromic member of that pool backwards (excluding morphologically related pairs), across >=4 distinct base targets. |
 
 This covers the recorded foundational synonym, taxonomy, part/whole, attribute,
 polysemy, homonymy, category/named-set, phrase-completion, closed/hyphenated
@@ -107,7 +109,8 @@ accepted without LLM filtering, quality scores or a familiarity cutoff.
 
 These are not inferred from spelling or broad association. Derived compositional
 layers (`homophone_of_set`, `prefix_of_set`, `suffix_of_set`,
-`letter_add_to_set`, `letter_drop_to_set`, `initial_swap_to_set`) operate
+`letter_add_to_set`, `letter_drop_to_set`, `initial_swap_to_set`,
+`anagram_of_set`, `reversal_of_set`) operate
 deterministically over bounded concrete/named base pools (4..80 members),
 require at least four distinct base targets per emitted pool, and record
 `target:<word>` witnesses on `RelationMembership.tags`. Other Linguabase

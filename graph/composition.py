@@ -303,6 +303,28 @@ def _build_letter_edit_indexes(alpha_by_folded, target_vocab, related):
     return add_hits, drop_hits, swap_hits
 
 
+def _build_anagram_and_reversal_indexes(alpha_by_folded, target_vocab, related):
+    anagram_buckets = defaultdict(list)
+    for wf in alpha_by_folded:
+        if len(wf) >= 4:
+            anagram_buckets[''.join(sorted(wf))].append(wf)
+
+    anagram_hits = defaultdict(set)
+    reversal_hits = defaultdict(set)
+    for target in target_vocab:
+        if len(target) >= 4:
+            sig = ''.join(sorted(target))
+            for wf in anagram_buckets.get(sig, ()):
+                if wf != target and (wf, target) not in related:
+                    anagram_hits[target].update(alpha_by_folded[wf])
+        if len(target) >= 3:
+            rev = target[::-1]
+            if rev != target and rev in alpha_by_folded and (rev, target) not in related:
+                reversal_hits[target].update(alpha_by_folded[rev])
+
+    return anagram_hits, reversal_hits
+
+
 def composition_pools(artifact, wn=None, *, min_targets=4):
     base_pools, target_vocab = _load_eligible_base_pools(artifact, min_targets)
     alpha_by_folded = defaultdict(list)
@@ -316,6 +338,9 @@ def composition_pools(artifact, wn=None, *, min_targets=4):
         alpha_by_folded, target_vocab, related
     )
     add_hits, drop_hits, swap_hits = _build_letter_edit_indexes(
+        alpha_by_folded, target_vocab, related
+    )
+    anagram_hits, reversal_hits = _build_anagram_and_reversal_indexes(
         alpha_by_folded, target_vocab, related
     )
 
@@ -368,6 +393,22 @@ def composition_pools(artifact, wn=None, *, min_targets=4):
         swap_hits,
         min_targets=min_targets,
     )
+    anagram_emitted = _emit_compositions(
+        artifact,
+        'anagram_of_set',
+        'Anagrams of',
+        base_pools,
+        anagram_hits,
+        min_targets=min_targets,
+    )
+    reversal_emitted = _emit_compositions(
+        artifact,
+        'reversal_of_set',
+        'Reversed members of',
+        base_pools,
+        reversal_hits,
+        min_targets=min_targets,
+    )
     return {
         'eligible_base_pools': len(base_pools),
         'distinct_alpha_targets': len(target_vocab),
@@ -380,6 +421,8 @@ def composition_pools(artifact, wn=None, *, min_targets=4):
             'letter_add_to_set': add_emitted,
             'letter_drop_to_set': drop_emitted,
             'initial_swap_to_set': swap_emitted,
+            'anagram_of_set': anagram_emitted,
+            'reversal_of_set': reversal_emitted,
         },
         'policy': 'Derived over concrete/named base pools of size 4..80; outer words cannot belong to the base pool or be inflections/attested compounds/derivations of the target; requires >=4 distinct base targets and >=4 case-insensitively distinct outer forms, with target:<word> witnesses on edges.',
     }

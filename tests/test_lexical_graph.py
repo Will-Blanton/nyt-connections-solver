@@ -615,3 +615,35 @@ def test_compositions_filter_chained_affixes_multihop_derivations_and_morphy(tmp
     assert suff == {'charm', 'spear', 'shorthand', 'bootleg'}
     assert 'unrearm' not in suff
     a.db.close()
+
+
+def test_anagram_and_reversal_of_set_compositions(tmp_path):
+    words = [
+        # Greek letters (>=4 chars) -> anagrams
+        'beta', 'delta', 'gamma', 'sigma', 'omicron',
+        'beat', 'dealt', 'magma', 'agism', 'moronic',
+        # Short animals (>=3 chars) -> reversals, plus palindrome 'pup' excluded
+        'dog', 'rat', 'bat', 'ram', 'pup',
+        'god', 'tar', 'tab', 'mar',
+    ]
+    a = artifact(tmp_path, words)
+    a.add('category', 'linguabase:1.1:Greek letters', 'Greek letters',
+          {w: [] for w in ('beta', 'delta', 'gamma', 'sigma', 'omicron')},
+          url='lb', tag='source:members_core')
+    a.add('category', 'linguabase:1.1:Short animals', 'Short animals',
+          {w: [] for w in ('dog', 'rat', 'bat', 'ram', 'pup')},
+          url='lb', tag='source:members_core')
+    composition_pools(a)
+    assert pools(a, 'anagram_of_set') == {
+        'derived:category:linguabase:1.1:Greek letters': {'beat', 'dealt', 'magma', 'agism', 'moronic'},
+    }
+    assert pools(a, 'reversal_of_set') == {
+        'derived:category:linguabase:1.1:Short animals': {'god', 'tar', 'tab', 'mar'},
+    }
+    tags = json.loads(a.db.execute('''SELECT m.tags FROM memberships m JOIN relations r ON r.id=m.relation
+        WHERE r.family='anagram_of_set' AND m.text='moronic' ''').fetchone()[0])
+    assert 'target:omicron' in tags
+    rev_tags = json.loads(a.db.execute('''SELECT m.tags FROM memberships m JOIN relations r ON r.id=m.relation
+        WHERE r.family='reversal_of_set' AND m.text='mar' ''').fetchone()[0])
+    assert 'target:ram' in rev_tags
+    a.db.close()
