@@ -36,7 +36,6 @@ TIERS: dict[str, tuple[str, ...]] = {
         'colligation',
         'topic_domain',
         'region_domain',
-        'usage_domain',
         'category',
     ),
     'blue': (
@@ -117,7 +116,8 @@ UNBOUNDED_POOL_FAMILIES = frozenset({'orthographic_pattern'})
 
 _TOKEN_RE = re.compile(r'[a-z]+')
 _STEM_SUFFIXES = (
-    'iness', 'ness', 'ings', 'ing', 'ers', 'er', 'est', 'ery', 'ies', 'ied', 'ed', 'es', 'ly', 's', 'y',
+    'ation', 'iness', 'tion', 'ment', 'ness', 'ings', 'ing', 'ers', 'er',
+    'est', 'ery', 'ies', 'ied', 'ity', 'ed', 'es', 'ly', 's', 'y',
 )
 
 

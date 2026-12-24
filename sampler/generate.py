@@ -131,8 +131,13 @@ def _pick_group_tiles(
     if len(candidates) < 4:
         return None
 
-    # Soft-weight toward higher familiarity while keeping diversity across runs.
-    candidates.sort(key=lambda c: c['score'] + rng.uniform(-0.04, 0.04), reverse=True)
+    # Soft-weight toward higher familiarity (and gently prefer 1-word tiles in Blue
+    # so 2-word proper names don't visually dominate the board).
+    def _sort_key(c: dict) -> float:
+        bonus = 0.03 if (tier == 'blue' and ' ' not in c['text']) else 0.0
+        return c['score'] + bonus + rng.uniform(-0.04, 0.04)
+
+    candidates.sort(key=_sort_key, reverse=True)
 
     selected: list[dict] = []
     used_witnesses: set[str] = set()
@@ -339,8 +344,13 @@ def sample_puzzle(
 ) -> dict | None:
     """Construct one valid 4-tier, 4-distinct-relation_type Connections board via chain walk."""
     for _ in range(max_attempts):
-        tier_order = list(TIER_ORDER)
-        rng.shuffle(tier_order)
+        # Start with Blue & Purple first so bridge expansion naturally connects
+        # Blue/Purple to the rest of the board (filtering out isolated obscure pools).
+        bp = ['blue', 'purple']
+        yg = ['yellow', 'green']
+        rng.shuffle(bp)
+        rng.shuffle(yg)
+        tier_order = bp + yg
 
         groups: list[dict] = []
         remainders: dict[str, list[dict]] = {}
@@ -348,6 +358,7 @@ def sample_puzzle(
         used_rel_ids: set[str] = set()
         used_base_keys: set[str] = set()
         used_folded: set[str] = set()
+        bridged_tiers: set[str] = set()
         bridges_built = 0
         failed_board = False
 
@@ -359,13 +370,23 @@ def sample_puzzle(
 
             placed_group = None
 
-            # 1) Try bridge expansion from already-placed tiles to force organic red herrings
+            # 1) Try bridge expansion from already-placed tiles, prioritizing unbridged tiers
+            #    (especially Blue & Purple) so red herrings are distributed across the board.
             if groups and bridges_built < target_bridges:
+                unbridged_words = [
+                    w for g in groups if g['tier'] not in bridged_tiers for w in g['tiles']
+                ]
                 placed_words = [w for g in groups for w in g['tiles']]
+                bridge_seed_words = unbridged_words or placed_words
                 bridge_rows = store.run(
                     'bridge_relations',
-                    {'words': placed_words, 'relation_types': allowed_types},
+                    {'words': bridge_seed_words, 'relation_types': allowed_types},
                 )
+                if not bridge_rows and unbridged_words and len(unbridged_words) < len(placed_words):
+                    bridge_rows = store.run(
+                        'bridge_relations',
+                        {'words': placed_words, 'relation_types': allowed_types},
+                    )
                 for rel in _stratified_candidates(bridge_rows, rng, max_types=10, per_type=3):
                     rid = rel['id']
                     bkey = base_pool_key(rel['relation_key'])
@@ -405,6 +426,11 @@ def sample_puzzle(
                     }
                     remainders[rid] = rem
                     bridges_built += 1
+                    bridged_tiers.add(tier)
+                    bridge_word_set = set(rel.get('bridge_words', ()))
+                    for g in groups:
+                        if bridge_word_set & set(g['tiles']):
+                            bridged_tiers.add(g['tier'])
                     break
 
             # 2) Fallback: expand from a fresh familiar seed word in this tier
@@ -501,7 +527,7 @@ def format_puzzle(idx: int, puzzle: dict) -> str:
     lines = [f'=== Puzzle {idx} ===']
     board = puzzle['board']
     for row in range(0, 16, 4):
-        lines.append('  ' + ' | '.join(f'{w:20s}' for w in board[row:row + 4]))
+        lines.append('  ' + ' | '.join(f'{w.upper():20s}' for w in board[row:row + 4]))
     lines.append('')
     for g in puzzle['groups']:
         wit = ''

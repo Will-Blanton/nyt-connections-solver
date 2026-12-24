@@ -39,7 +39,10 @@ nix develop -c uv run --with pytest python -m pytest -q --basetemp data/.pytest-
 1. **Four tiers & four distinct `relation_type` values:** Every puzzle selects one
    pool each from `yellow`, `green`, `blue`, and `purple` with four distinct
    `relation_type` values (stratified by `relation_type` so high-volume families
-   do not drown out rarer ones).
+   do not drown out rarer ones; `usage_domain` is excluded). The chain walk
+   starts with `blue` and `purple` and prioritizes unbridged tiers so 5-for-4
+   bridges are distributed across Blue/Purple rather than piling onto
+   Yellow/Green. Boards are displayed in ALL CAPS.
 2. **Board-wide uniqueness & root/token hygiene:** Case-insensitive tile uniqueness
    plus board-wide stem/token collision blocking (`driving`/`drivers`,
    `sleepy`/`sleepiness`, `hairy`/`long-haired`, `slippery`/`slipping`,

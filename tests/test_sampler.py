@@ -32,6 +32,7 @@ def test_stem_and_token_collisions():
     assert stem_or_token_collision('sleepy', 'sleepiness')
     assert stem_or_token_collision('hairy', 'long-haired')
     assert stem_or_token_collision('slippery', 'slipping')
+    assert stem_or_token_collision('achieves', 'achievement')
     assert stem_or_token_collision('potato salad', 'tuna salad')
     assert not stem_or_token_collision('steaming', 'shaving')
     assert not stem_or_token_collision('cliffhanger', 'cut off')
