@@ -31,11 +31,6 @@ def sound_pools(artifact, entries):
             rhyme = clean[(primary or secondary)[-1]:]
             for form in forms:
                 pools['rhyme', rhyme][form].add(witness)
-        # Alliteration is shared initial consonant SOUND, not spelling. Vowel
-        # onsets are excluded: unrelated vowels do not alliterate by default.
-        if not phones[0][-1].isdigit():
-            for form in forms:
-                pools['alliteration', (clean[0],)][form].add(witness)
     for (family, phones), members in sorted(pools.items()):
         if len({form.casefold() for form in members}) < 2:
             continue

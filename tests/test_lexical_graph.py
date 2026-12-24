@@ -181,8 +181,7 @@ def test_sound_pools_retain_witnesses_and_word_identity(tmp_path):
     result = sound_pools(a, entries)
     assert pools(a, 'rhyme')['cmudict:0.7a:AE-T'] == {'cat', 'Cat', 'bat'}
     assert pools(a, 'homophone')['cmudict:0.7a:N-UW'] == {'new', 'knew'}
-    assert pools(a, 'alliteration')['cmudict:0.7a:N'] == {'new', 'knew', 'need', 'knead'}
-    assert all(not key.endswith(':OY') for key in pools(a, 'alliteration'))
+    assert pools(a, 'alliteration') == {}
     assert result['matched_core_forms'] == 11
     tags = json.loads(a.db.execute('''SELECT m.tags FROM memberships m JOIN relations r ON r.id=m.relation
         WHERE r.family='rhyme' AND r.key='cmudict:0.7a:IY-D' AND m.text='read' ''').fetchone()[0])

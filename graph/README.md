@@ -73,7 +73,6 @@ evidence; `relation_type` describes semantics.
 | `orthographic_pattern` | Literal palindromes of length >1, non-acronym semordnilaps of length >=4 (non-palindromic words whose reversal is another non-acronym core word), alphabetic forms beginning with a doubled letter, forms containing two consecutive doubled-letter pairs, non-acronym words of length >=5 with letters in alphabetical order (>=4 distinct letters), or non-acronym words of length >=4 whose only vowel letter is `y`. |
 | `homophone` | Forms sharing a complete CMUdict pronunciation, ignoring stress. |
 | `rhyme` | Forms sharing the phoneme suffix from the last primary-stressed vowel, or last secondary-stressed vowel when no primary exists; stress marks are ignored in the shared suffix. |
-| `alliteration` | Forms sharing the same initial consonant phoneme. Vowel onsets are excluded. |
 | `semantic_frame` | Core forms whose FrameNet 1.7 lexical units evoke the same semantic frame. |
 | `colligation` | Core forms attested with the same overt grammatical complement frame (FrameNet `Dep` prepositional `PP[...]`/`PPing[...]`, verbal `VPto`/`VPing`/`VPbrst`/`VPed`, or clausal `Sfin`/`Sinterrog`/`Swhether`/`Sforto`/`Sto` valences; or Wiktionary governed closed-class prepositions from `+obj`/`+preposition` templates and strict `with "<prep>"` sense labels). |
 | `entity_class` | Core forms matching Wikipedia-backed YAGO 4.6 entities of the same `rdf:type` class, excluding upper-ontology root superclasses and disambiguation classes. |
@@ -149,8 +148,7 @@ forms; different capitalizations remain separate vertices. Only dictionary
 entries are used: no word or phrase pronunciation is guessed. Every qualifying
 pronunciation can place a form in a pool; stress-marked ARPAbet variants supporting
 each membership are stored in `pronunciation:cmudict:...` edge tags alongside
-the source URL. Rhyme pools can include homophones. Alliteration is deliberately
-broad (one initial consonant), which can produce large pools and ambiguous readings.
+the source URL. Rhyme pools can include homophones.
 Multiple pronunciations or senses can make an otherwise surprising match valid
 only in a particular reading. No dialect-specific assertions are made.
 
