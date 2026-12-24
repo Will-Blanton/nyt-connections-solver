@@ -300,7 +300,7 @@ def build(path, source_dir, wn, cmu_entries, fn_entries=(), wiki_records=(), yag
     framenet_report = framenet_pools(artifact, fn_entries)
     wiktionary_report = wiktionary_pools(artifact, wiki_records)
     yago_report = yago_pools(artifact, yago_source)
-    composition_report = composition_pools(artifact)
+    composition_report = composition_pools(artifact, wn=wn)
     artifact.db.execute('CREATE INDEX membership_text ON memberships(text)')
     report = artifact.summary() | {'wordnet_version': version, 'vocabulary': vocab_report, 'categories': category_report,
         'pronunciation': sound_report, 'framenet': framenet_report,

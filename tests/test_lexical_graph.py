@@ -583,3 +583,35 @@ def test_letter_edit_compositions_add_drop_and_initial_swap(tmp_path):
         WHERE r.family='letter_add_to_set' AND m.text='pesto' ''').fetchone()[0])
     assert 'target:peso' in tags
     a.db.close()
+
+
+def test_compositions_filter_chained_affixes_multihop_derivations_and_morphy(tmp_path):
+    class StubWN:
+        def morphy(self, word, pos=None):
+            return {'redder': 'red', 'lithest': 'lithe'}.get(word)
+
+    words = [
+        'arm', 'ear', 'hand', 'leg', 'lithe', 'corset', 'definition', 'definitional', 'definitionally',
+        'armor', 'earnest', 'handsome', 'legend',
+        'lithest', 'corsetry', 'armfulness', 'unrearm',
+        'charm', 'spear', 'shorthand', 'bootleg',
+    ]
+    a = artifact(tmp_path, words)
+    a.add('category', 'linguabase:1.1:Mixed', 'Mixed',
+          {w: [] for w in ('arm', 'ear', 'hand', 'leg', 'lithe', 'corset', 'definition')},
+          url='lb', tag='source:members_core')
+    # Two-hop Wiktionary derivation chain: definition -> definitional -> definitionally
+    a.add('suffix_derivation', 'wiktionary:2026-10-30:-al', '___-al',
+          {'definition': [], 'arm': []}, url='wk', tag='source:wiktionary_morphology',
+          member_tags={'definition': {'derived:wiktionary:definitional'}, 'arm': set()})
+    a.add('suffix_derivation', 'wiktionary:2026-10-30:-ly', '___-ly',
+          {'definitional': [], 'ear': []}, url='wk', tag='source:wiktionary_morphology',
+          member_tags={'definitional': {'derived:wiktionary:definitionally'}, 'ear': set()})
+    composition_pools(a, wn=StubWN())
+    pref = pools(a, 'prefix_of_set')['derived:category:linguabase:1.1:Mixed']
+    suff = pools(a, 'suffix_of_set')['derived:category:linguabase:1.1:Mixed']
+    assert pref == {'armor', 'earnest', 'handsome', 'legend'}
+    assert not ({'lithest', 'corsetry', 'armfulness', 'definitionally'} & pref)
+    assert suff == {'charm', 'spear', 'shorthand', 'bootleg'}
+    assert 'unrearm' not in suff
+    a.db.close()

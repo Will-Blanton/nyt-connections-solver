@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import json
-from collections import defaultdict
+from collections import defaultdict, deque
+from functools import lru_cache
 
 from pronunciation import CMU_URL
 
@@ -27,8 +28,11 @@ INFLECTION_AND_DERIVATION_SUFFIXES = frozenset({
     'ies', 'ied', 'ier', 'iest', 'ful', 'less', 'ness', 'ment', 'ish',
     'ist', 'ism', 'able', 'ible', 'ous', 'al', 'ic', 'ive', 'en', 'ern',
     'ward', 'wards', 'wise', 'like', 'hood', 'ship', 'dom', 'age',
-    'ery', 'ary', 'ory', 'ion', 'tion', 'ation', 'ess', 'ble', 'ted',
+    'ery', 'ary', 'ory', 'ion', 'tion', 'ation', 'ization', 'isation',
+    'ess', 'ble', 'ted', 'ry', 'ty', 'ity', 'ize', 'ise', 'ify', 'ally',
+    'ical', 'eer', 'ette', 'ling',
 })
+SILENT_E_SUFFIXES = frozenset({'d', 'r', 'rs', 'st', 's'})
 PRODUCTIVE_PREFIXES = frozenset({
     'un', 're', 'in', 'im', 'il', 'ir', 'dis', 'mis', 'non', 'pre',
     'post', 'anti', 'auto', 'bi', 'co', 'counter', 'de', 'ex', 'fore',
@@ -36,6 +40,30 @@ PRODUCTIVE_PREFIXES = frozenset({
     'multi', 'out', 'over', 'poly', 'pro', 'pseudo', 'semi', 'sub',
     'super', 'tele', 'trans', 'tri', 'ultra', 'under', 'up', 'con', 'com',
 })
+
+
+@lru_cache(maxsize=None)
+def _is_suffix_chain(rem, target_ends_with_e=False):
+    if not rem:
+        return True
+    if target_ends_with_e:
+        for suffix in SILENT_E_SUFFIXES:
+            if rem.startswith(suffix) and _is_suffix_chain(rem[len(suffix):], False):
+                return True
+    for suffix in INFLECTION_AND_DERIVATION_SUFFIXES:
+        if rem.startswith(suffix) and _is_suffix_chain(rem[len(suffix):], False):
+            return True
+    return False
+
+
+@lru_cache(maxsize=None)
+def _is_prefix_chain(pre):
+    if not pre:
+        return True
+    for prefix in PRODUCTIVE_PREFIXES:
+        if pre.startswith(prefix) and _is_prefix_chain(pre[len(prefix):]):
+            return True
+    return False
 
 
 def _non_acronym_alpha(text):
@@ -131,12 +159,13 @@ def _emit_compositions(artifact, family, label_prefix, base_pools, hit_index, *,
     return emitted
 
 
-def _build_morphological_exclusions(artifact):
-    """Collect (outer_folded, target_folded) pairs linked by attested morphology or sense identity."""
+def _build_morphological_exclusions(artifact, alpha_by_folded, wn=None, *, max_hops=3):
+    """Collect (outer_folded, target_folded) pairs linked by attested morphology, morphy, or sense identity."""
     related = set()
+    parents = defaultdict(set)
     rows = artifact.db.execute(
         '''
-        SELECT r.key, m.text, m.tags
+        SELECT r.family, r.key, m.text, m.tags
         FROM relations r JOIN memberships m ON m.relation = r.id
         WHERE r.family IN (
             'compound_left_context', 'compound_right_context',
@@ -144,16 +173,33 @@ def _build_morphological_exclusions(artifact):
         )
         '''
     ).fetchall()
-    for key, text, tags_json in rows:
+    for family, key, text, tags_json in rows:
         pivot = key.split(':', 2)[-1].strip('-').casefold()
         stem = text.casefold()
         for tag in json.loads(tags_json):
             if tag.startswith(('compound:wiktionary:', 'derived:wiktionary:')):
                 whole = tag.split(':', 2)[-1].casefold()
-                related.update({
-                    (whole, stem), (whole, pivot),
-                    (stem, whole), (pivot, whole),
-                })
+                if whole != stem:
+                    parents[whole].add(stem)
+                if family in ('compound_left_context', 'compound_right_context') and whole != pivot:
+                    parents[whole].add(pivot)
+
+    # Transitive ancestor closure (up to max_hops) catches multi-step chains
+    # such as definition -> definitional -> definitionally.
+    for whole in list(parents):
+        seen = {whole}
+        queue = deque((anc, 1) for anc in parents[whole])
+        while queue:
+            anc, depth = queue.popleft()
+            if anc in seen:
+                continue
+            seen.add(anc)
+            related.add((whole, anc))
+            related.add((anc, whole))
+            if depth < max_hops and anc in parents:
+                for next_anc in parents[anc]:
+                    if next_anc not in seen:
+                        queue.append((next_anc, depth + 1))
 
     rel_ids = artifact.db.execute(
         '''
@@ -175,6 +221,16 @@ def _build_morphological_exclusions(artifact):
                 for b in words:
                     if a != b:
                         related.add((a, b))
+
+    if wn is not None and hasattr(wn, 'morphy'):
+        for wf in alpha_by_folded:
+            for pos in ('n', 'v', 'a', 'r'):
+                lemma = wn.morphy(wf, pos)
+                if lemma:
+                    lemma = lemma.casefold()
+                    if lemma != wf:
+                        related.add((wf, lemma))
+                        related.add((lemma, wf))
     return related
 
 
@@ -187,15 +243,14 @@ def _build_affix_substring_indexes(alpha_by_folded, target_vocab, related):
             target, rem = wf[:split_idx], wf[split_idx:]
             if (target in target_vocab
                     and target not in PRODUCTIVE_PREFIXES
-                    and rem not in INFLECTION_AND_DERIVATION_SUFFIXES
+                    and not _is_suffix_chain(rem, target.endswith('e'))
                     and (wf, target) not in related):
-                if not (target.endswith('e') and (target[:-1] + rem) == wf):
-                    pref_raw[target].update(forms)
+                pref_raw[target].update(forms)
         # Hidden suffix: outer = prefix (>=2 chars) + target (>=3 chars)
         for split_idx in range(2, len(wf) - 2):
             pre, target = wf[:split_idx], wf[split_idx:]
             if (target in target_vocab
-                    and pre not in PRODUCTIVE_PREFIXES
+                    and not _is_prefix_chain(pre)
                     and target not in INFLECTION_AND_DERIVATION_SUFFIXES
                     and (wf, target) not in related):
                 suff_raw[target].update(forms)
@@ -248,13 +303,13 @@ def _build_letter_edit_indexes(alpha_by_folded, target_vocab, related):
     return add_hits, drop_hits, swap_hits
 
 
-def composition_pools(artifact, *, min_targets=4):
+def composition_pools(artifact, wn=None, *, min_targets=4):
     base_pools, target_vocab = _load_eligible_base_pools(artifact, min_targets)
     alpha_by_folded = defaultdict(list)
     for text in artifact.forms:
         if _non_acronym_alpha(text):
             alpha_by_folded[text.casefold()].append(text)
-    related = _build_morphological_exclusions(artifact)
+    related = _build_morphological_exclusions(artifact, alpha_by_folded, wn=wn)
 
     homo_hits = _build_homophone_index(artifact, target_vocab)
     pref_hits, suff_hits = _build_affix_substring_indexes(
