@@ -108,12 +108,27 @@ def yago_pools(artifact, source):
         core_by_folded[text.casefold()].append(text)
 
     # Pass 1: identify Wikipedia-backed YAGO entities whose stripped English
-    # title matches an existing core vocabulary form (no leading-"The" stripping).
+    # title matches an existing core vocabulary form (no leading-"The" stripping),
+    # recovering comma-qualified place names ("Lincoln, Nebraska"@en + "Lincoln"@mul),
+    # and collect raw (polity, city) capital links.
     subj_folded = {}
     has_en_label = set()
+    mul_folded = {}
+    pending_comma_en = {}
     disambig_subjects = set()
+    raw_capitals = []
     for raw in _iter_ttl_lines(source):
-        if b'\trdfs:label\t' not in raw or b'_generic_instance\t' in raw:
+        if b'_generic_instance' in raw:
+            continue
+        if b'\tyago:capital\t' in raw:
+            cols = raw.decode('utf-8', 'ignore').split('\t')
+            if len(cols) >= 3:
+                pol_b = cols[0].strip().encode('utf-8')
+                city_b = cols[2].strip().rstrip(' .').encode('utf-8')
+                if pol_b and city_b.startswith((b'yago:', b'schema:')):
+                    raw_capitals.append((pol_b, city_b))
+            continue
+        if b'\trdfs:label\t' not in raw:
             continue
         if not (raw.endswith(b'@en\t.') or raw.endswith(b'@mul\t.')
                 or raw.endswith(b'@en .') or raw.endswith(b'@mul .')):
@@ -132,36 +147,63 @@ def yago_pools(artifact, source):
             disambig_subjects.add(subj_b)
             subj_folded.pop(subj_b, None)
             continue
-        if subj_b in disambig_subjects or (lang == 'mul' and subj_b in has_en_label):
+        if subj_b in disambig_subjects:
             continue
         clean = _normalize(DISAMBIG_SUFFIX_RE.sub('', label))
         folded = clean.casefold()
-        if lang == 'en':
-            has_en_label.add(subj_b)
-        if folded in core_by_folded:
-            subj_folded[subj_b] = folded
+        if lang == 'mul':
+            if folded in core_by_folded:
+                mul_folded[subj_b] = folded
+                if subj_b not in has_en_label or pending_comma_en.get(subj_b) == folded:
+                    subj_folded[subj_b] = folded
         elif lang == 'en':
-            subj_folded.pop(subj_b, None)
+            has_en_label.add(subj_b)
+            if folded in core_by_folded:
+                subj_folded[subj_b] = folded
+            elif ', ' in clean:
+                comma_prefix = _normalize(clean.split(', ', 1)[0]).casefold()
+                if mul_folded.get(subj_b) == comma_prefix:
+                    subj_folded[subj_b] = comma_prefix
+                else:
+                    subj_folded.pop(subj_b, None)
+                    if comma_prefix in core_by_folded:
+                        pending_comma_en[subj_b] = comma_prefix
+            else:
+                subj_folded.pop(subj_b, None)
 
     has_en_label.clear()
+    mul_folded.clear()
+    pending_comma_en.clear()
     disambig_subjects.clear()
 
-    # Pass 2: stream target encyclopedic edges for matched core subjects and
-    # detect fictional-character subjects so actor roles stay separate from works.
+    polity_capitals = defaultdict(set)
+    for pol_b, city_b in raw_capitals:
+        if city_b in subj_folded:
+            polity_capitals[pol_b].add(city_b)
+    raw_capitals.clear()
+
+    # Pass 2: stream target encyclopedic edges for matched core subjects,
+    # collect polity rdf:type classes for capital_city grouping, and detect
+    # fictional-character subjects so actor roles stay separate from works.
     raw_edges = defaultdict(lambda: defaultdict(set))
+    polity_types = defaultdict(set)
     character_subjects = set()
     for raw in _iter_ttl_lines(source):
         tab1 = raw.find(b'\t')
         if tab1 <= 0:
             continue
         subj_b = raw[:tab1]
-        if subj_b not in subj_folded:
+        in_core = subj_b in subj_folded
+        in_polity = subj_b in polity_capitals
+        if not in_core and not in_polity:
             continue
         tab2 = raw.find(b'\t', tab1 + 1)
         if tab2 <= tab1:
             continue
         pred_b = raw[tab1 + 1:tab2]
         if pred_b not in TARGET_PREDICATES:
+            continue
+        if not in_core and pred_b != b'rdf:type':
             continue
         tab3 = raw.find(b'\t', tab2 + 1)
         obj_b = raw[tab2 + 1:tab3] if tab3 > tab2 else raw[tab2 + 1:]
@@ -172,13 +214,17 @@ def yago_pools(artifact, source):
             continue
         obj_uri = obj_b.decode('utf-8', 'ignore')
         if pred_b == b'rdf:type':
-            if _is_character_class(obj_uri):
+            if in_core and _is_character_class(obj_uri):
                 character_subjects.add(subj_b)
             if obj_uri in UPPER_ONTOLOGY_CLASSES or 'disambiguation' in obj_uri.casefold():
                 continue
-        raw_edges[pred_b, obj_b][subj_b].add(subj_folded[subj_b])
+            if in_polity:
+                polity_types[subj_b].add(obj_b)
+        if in_core:
+            raw_edges[pred_b, obj_b][subj_b].add(subj_folded[subj_b])
 
     # Partition schema:performer into creative-work performers vs character portrayals,
+    # build capital_city pools grouped by polity class and multi-capital polities,
     # and retain only pools backed by >=2 distinct YAGO entities and >=2 distinct folded forms.
     surviving = {}
     needed_pivots = set()
@@ -200,7 +246,25 @@ def yago_pools(artifact, source):
             surviving[family, r_key, obj_b] = (prefix, bucket)
             needed_pivots.add(obj_b)
 
+    capitals_by_type = defaultdict(lambda: defaultdict(set))
+    for pol_b, cities in polity_capitals.items():
+        for cls_b in polity_types.get(pol_b, ()):
+            for city_b in cities:
+                capitals_by_type[cls_b][city_b].add(subj_folded[city_b])
+        if len(cities) >= 2:
+            bucket = {city_b: {subj_folded[city_b]} for city_b in cities}
+            if len({f for folds in bucket.values() for f in folds}) >= 2:
+                surviving['capital_city', 'capital_of_polity', pol_b] = ('Capitals of', bucket)
+                needed_pivots.add(pol_b)
+    for cls_b, bucket in capitals_by_type.items():
+        if len(bucket) >= 2 and len({f for folds in bucket.values() for f in folds}) >= 2:
+            surviving['capital_city', 'capital_of_type', cls_b] = ('Capitals of', bucket)
+            needed_pivots.add(cls_b)
+
     raw_edges.clear()
+    polity_capitals.clear()
+    polity_types.clear()
+    capitals_by_type.clear()
     character_subjects.clear()
 
     # Pass 3: collect official English labels and glosses only for surviving pivots.

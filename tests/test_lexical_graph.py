@@ -427,3 +427,33 @@ def test_wiktionary_sense_synonyms_and_topical_categories_exclude_maintenance(tm
     assert pools(a, 'synonym') == {'wiktionary:2026-10-30:cone:1:noun.1': {'cone', 'limit'}}
     assert pools(a, 'category') == {'wiktionary:2026-10-30:en:Category theory': {'cone', 'arrow'}}
     a.db.close()
+
+
+def test_yago_capital_cities_group_by_polity_type_and_recover_comma_places(tmp_path):
+    a = artifact(tmp_path, ['Austin', 'Lincoln', 'lincoln', 'Pretoria', 'Cape Town'])
+    ttl = [
+        # Comma-disambiguated US state capitals (@mul before @en, and @en before @mul)
+        'yago:Austin_Texas\trdfs:label\t"Austin"@mul\t.',
+        'yago:Austin_Texas\trdfs:label\t"Austin, Texas"@en\t.',
+        'yago:Lincoln_Nebraska\trdfs:label\t"Lincoln, Nebraska"@en\t.',
+        'yago:Lincoln_Nebraska\trdfs:label\t"Lincoln"@mul\t.',
+        'yago:Texas\trdfs:label\t"State of Texas"@en\t.',
+        'yago:Texas\trdf:type\tyago:U_S_state\t.',
+        'yago:Texas\tyago:capital\tyago:Austin_Texas\t.',
+        'yago:Nebraska\trdfs:label\t"Nebraska"@en\t.',
+        'yago:Nebraska\trdf:type\tyago:U_S_state\t.',
+        'yago:Nebraska\tyago:capital\tyago:Lincoln_Nebraska\t.',
+        'yago:U_S_state\trdfs:label\t"U.S. state"@en\t.',
+        # Multi-capital polity
+        'yago:South_Africa\trdfs:label\t"South Africa"@en\t.',
+        'yago:Pretoria\trdfs:label\t"Pretoria"@en\t.',
+        'yago:Cape_Town\trdfs:label\t"Cape Town"@en\t.',
+        'yago:South_Africa\tyago:capital\tyago:Pretoria\t.',
+        'yago:South_Africa\tyago:capital\tyago:Cape_Town\t.',
+    ]
+    yago_pools(a, ttl)
+    assert pools(a, 'capital_city') == {
+        'yago:4.6:capital_of_type:yago:U_S_state': {'Austin', 'Lincoln', 'lincoln'},
+        'yago:4.6:capital_of_polity:yago:South_Africa': {'Pretoria', 'Cape Town'},
+    }
+    a.db.close()

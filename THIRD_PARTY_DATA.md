@@ -101,8 +101,8 @@ leading articles, matches entities case-insensitively to existing core
 vocabulary vertices while excluding synthetic `*_generic_instance` and
 disambiguation nodes, and extracts granular encyclopedic relation pools
 (`entity_class`, `performed_by`, `directed_by`, `created_by`, `produced_by`,
-`manufactured_by`, `appears_in`, `part_of`, `member_of`) retaining YAGO entity
-URIs in membership evidence tags.
+`manufactured_by`, `appears_in`, `part_of`, `member_of`, `capital_city`)
+retaining YAGO entity URIs in membership evidence tags.
 
 ## Combined graph and ShareAlike distribution notice
 

@@ -85,6 +85,7 @@ evidence; `relation_type` describes semantics.
 | `appears_in` | Core forms matching characters or entities appearing in the same creative work (`yago:appearsIn`). |
 | `part_of` | Core forms matching tracks, installments or components belonging to the same album, series or whole (`yago:partOf`). |
 | `member_of` | Core forms matching people, teams or states belonging to the same band, club, league or organization (`schema:memberOf`, `yago:playsIn`), keyed per role. |
+| `capital_city` | Core forms matching YAGO 4.6 capital cities (`yago:capital`), grouped by the parent polity's `rdf:type` class (such as national or U.S. state capitals) or by multi-capital polities. |
 
 This covers the recorded foundational synonym, taxonomy, part/whole, attribute,
 polysemy, homonymy, category/named-set, phrase-completion, closed/hyphenated
@@ -153,7 +154,9 @@ derived/compound forms are retained on `RelationMembership.tags`.
 YAGO 4.6 pools stream `yago-4.6-facts.zip` directly from disk without unpacking
 uncompressed `.ttl` files. Trailing Wikipedia parenthetical disambiguators (such
 as ` (film)` or ` (2023 American film)`) are stripped from official English
-labels while preserving leading articles (`The`, `A`), and cleaned titles are
+labels while preserving leading articles (`The`, `A`), and comma-disambiguated
+place titles (`"Lincoln, Nebraska"@en`) match their bare core name when attested
+by an exact `@mul` label (`"Lincoln"@mul`). Cleaned titles are
 matched case-insensitively to existing core vocabulary vertices without creating
 new `TextualForm` nodes. Synthetic `*_generic_instance` nodes, disambiguation
 pages/classes, and upper-ontology root superclasses (`schema:Thing`,
