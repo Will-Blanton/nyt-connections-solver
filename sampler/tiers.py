@@ -178,6 +178,8 @@ def is_self_referential(tile: str, label: str) -> bool:
 def _rough_stem(token: str) -> str:
     stem = token
     for suffix in _STEM_SUFFIXES:
+        if suffix == 'y' and len(stem) >= 2 and stem[-2] in 'aeou':
+            continue
         if len(stem) - len(suffix) >= 3 and stem.endswith(suffix):
             stem = stem[:-len(suffix)]
             break

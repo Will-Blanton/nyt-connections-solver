@@ -9,8 +9,11 @@ from pathlib import Path
 
 YAGO_URL = 'https://yago-knowledge.org/'
 YAGO_VERSION = '4.6'
+MIN_ENTITY_SITELINKS = 50
+MIN_ROLE_MEMBER_SITELINKS = 10
 DISAMBIG_SUFFIX_RE = re.compile(r'\s+\([^()]+\)$')
 UNICODE_ESCAPE_RE = re.compile(r'\\u([0-9A-Fa-f]{4})|\\U([0-9A-Fa-f]{8})')
+SITELINKS_RE = re.compile(r'"(\d+)"')
 
 UPPER_ONTOLOGY_CLASSES = frozenset({
     'schema:Thing', 'schema:Person', 'schema:Taxon', 'schema:Place',
@@ -102,23 +105,53 @@ def _iter_ttl_lines(source):
             yield (line.encode('utf-8') if isinstance(line, str) else line).rstrip(b'\r\n')
 
 
-def yago_pools(artifact, source):
+def yago_pools(
+    artifact,
+    source,
+    *,
+    min_entity_sitelinks=MIN_ENTITY_SITELINKS,
+    min_role_member_sitelinks=MIN_ROLE_MEMBER_SITELINKS,
+):
     core_by_folded = defaultdict(list)
     for text in artifact.forms:
+        # Exclude trailing-dot abbreviations/honorifics (e.g. 'Mr.', 'Dr.') from YAGO entity matching.
+        if text.endswith('.'):
+            continue
         core_by_folded[text.casefold()].append(text)
 
     # Pass 1: identify Wikipedia-backed YAGO entities whose stripped English
-    # title matches an existing core vocabulary form (no leading-"The" stripping),
-    # recovering comma-qualified place names ("Lincoln, Nebraska"@en + "Lincoln"@mul),
-    # and collect raw (polity, city) capital links.
+    # title (or schema:familyName surname for people) matches an existing core
+    # vocabulary form (no leading-"The" stripping), recovering comma-qualified
+    # place names ("Lincoln, Nebraska"@en + "Lincoln"@mul), and collect
+    # yago:siteLinks notability counts and raw (polity, city) capital links.
     subj_folded = {}
+    family_name_folded = {}
+    sitelinks = {}
     has_en_label = set()
     mul_folded = {}
     pending_comma_en = {}
     disambig_subjects = set()
     raw_capitals = []
+    min_tracked_sitelinks = min(min_entity_sitelinks, min_role_member_sitelinks)
     for raw in _iter_ttl_lines(source):
         if b'_generic_instance' in raw:
+            continue
+        if b'\tyago:siteLinks\t' in raw:
+            cols = raw.decode('utf-8', 'ignore').split('\t')
+            if len(cols) >= 3:
+                m = SITELINKS_RE.search(cols[2])
+                if m:
+                    count = int(m.group(1))
+                    if count >= min_tracked_sitelinks:
+                        sitelinks[cols[0].strip().encode('utf-8')] = count
+            continue
+        if b'\tschema:familyName\t' in raw:
+            cols = raw.decode('utf-8', 'ignore').split('\t')
+            if len(cols) >= 3:
+                val = cols[2].strip().rstrip(' .').strip('"')
+                val = _normalize(_unescape_turtle(re.sub(r'_surname$', '', val).replace('_', ' ')))
+                if val and ' ' not in val and val.casefold() in core_by_folded:
+                    family_name_folded[cols[0].strip().encode('utf-8')] = val.casefold()
             continue
         if b'\tyago:capital\t' in raw:
             cols = raw.decode('utf-8', 'ignore').split('\t')
@@ -171,6 +204,20 @@ def yago_pools(artifact, source):
             else:
                 subj_folded.pop(subj_b, None)
 
+    # Prefer structured core-matched surnames for people (e.g. 'McCartney', 'Franklin')
+    # over full 'First Last' names so person pools stay Connections-style tiles.
+    for subj_b, sur_folded in family_name_folded.items():
+        if subj_b not in disambig_subjects:
+            subj_folded[subj_b] = sur_folded
+    family_name_folded.clear()
+
+    if min_role_member_sitelinks > 0:
+        subj_folded = {
+            subj_b: folded
+            for subj_b, folded in subj_folded.items()
+            if sitelinks.get(subj_b, 0) >= min_role_member_sitelinks
+        }
+
     has_en_label.clear()
     mul_folded.clear()
     pending_comma_en.clear()
@@ -178,7 +225,7 @@ def yago_pools(artifact, source):
 
     polity_capitals = defaultdict(set)
     for pol_b, city_b in raw_capitals:
-        if city_b in subj_folded:
+        if city_b in subj_folded and sitelinks.get(city_b, 0) >= min_entity_sitelinks:
             polity_capitals[pol_b].add(city_b)
     raw_capitals.clear()
 
@@ -221,6 +268,12 @@ def yago_pools(artifact, source):
             if in_polity:
                 polity_types[subj_b].add(obj_b)
         if in_core:
+            if pred_b == b'rdf:type':
+                if sitelinks.get(subj_b, 0) < min_entity_sitelinks:
+                    continue
+            else:
+                if sitelinks.get(obj_b, 0) < min_entity_sitelinks:
+                    continue
             raw_edges[pred_b, obj_b][subj_b].add(subj_folded[subj_b])
 
     # Partition schema:performer into creative-work performers vs character portrayals,
@@ -312,9 +365,13 @@ def yago_pools(artifact, source):
         for subj_b, folds in bucket.items():
             subj_slug = subj_b.decode('utf-8', 'ignore').split(':', 1)[-1]
             witness = f'entity:yago:{YAGO_VERSION}:{subj_slug}'
+            sl_count = sitelinks.get(subj_b)
+            sl_tag = f'sitelinks:{sl_count}' if sl_count is not None else None
             for folded in folds:
                 for form in core_by_folded[folded]:
                     member_tags[form].add(witness)
+                    if sl_tag:
+                        member_tags[form].add(sl_tag)
         if len({form.casefold() for form in member_tags}) < 2:
             continue
         emitted_by_family[family] += 1
@@ -330,7 +387,9 @@ def yago_pools(artifact, source):
     artifact.db.commit()
     return {
         'version': YAGO_VERSION,
+        'min_entity_sitelinks': min_entity_sitelinks,
+        'min_role_member_sitelinks': min_role_member_sitelinks,
         'matched_yago_entities': len(subj_folded),
         'emitted_relations': dict(sorted(emitted_by_family.items())),
-        'policy': 'Wikipedia-backed YAGO 4.6 entities with trailing parenthetical disambiguators stripped (no leading-"The " stripping), matched case-insensitively to existing core vocabulary forms; synthetic *_generic_instance, disambiguation, and upper-ontology root classes excluded; character portrayals separated from creative-work performers; >=2 distinct YAGO entities and >=2 case-insensitively distinct core forms per pool.',
+        'policy': f'Wikipedia-backed YAGO 4.6 entities filtered by yago:siteLinks (>={min_entity_sitelinks} for entity_class, capital_city, and role pivots; >={min_role_member_sitelinks} for role work/member entities); people with schema:familyName match their core surname when already in vocabulary; trailing-dot abbreviations (Mr., Dr.) excluded; trailing parenthetical disambiguators stripped (no leading-"The " stripping); character portrayals separated from creative-work performers; >=2 distinct YAGO entities and >=2 case-insensitively distinct core forms per pool, with entity and sitelinks:<N> tags.',
     }

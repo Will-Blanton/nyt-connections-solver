@@ -172,7 +172,14 @@ on the derived core form, excluding space-separated phrases (covered by
 derived/compound forms are retained on `RelationMembership.tags`.
 
 YAGO 4.6 pools stream `yago-4.6-facts.zip` directly from disk without unpacking
-uncompressed `.ttl` files. Trailing Wikipedia parenthetical disambiguators (such
+uncompressed `.ttl` files. To keep encyclopedic pools recognizable rather than
+obscure Wikipedia stubs, entities and role pivots are filtered by
+`yago:siteLinks` (`>= 50` for `entity_class`, `capital_city`, and role pivots
+such as performers/directors/creators; `>= 10` for individual creative works or
+role members under a `>= 50`-sitelink pivot). People with `schema:familyName`
+match their single-word surname when it already exists in the core vocabulary
+(without creating new `TextualForm` vertices), and trailing-dot abbreviations
+(`Mr.`, `Dr.`) are excluded. Trailing Wikipedia parenthetical disambiguators (such
 as ` (film)` or ` (2023 American film)`) are stripped from official English
 labels while preserving leading articles (`The`, `A`), and comma-disambiguated
 place titles (`"Lincoln, Nebraska"@en`) match their bare core name when attested
@@ -182,7 +189,7 @@ new `TextualForm` nodes. Synthetic `*_generic_instance` nodes, disambiguation
 pages/classes, and upper-ontology root superclasses (`schema:Thing`,
 `schema:Person`, etc.) are excluded. Each pool requires at least two distinct
 YAGO entities and two case-insensitively distinct core forms, with supporting
-YAGO entity URIs recorded in `entity:yago:4.6:...` edge tags.
+YAGO entity URIs and `sitelinks:<N>` counts recorded in `RelationMembership.tags`.
 
 The physical [schema](../notes/synthetic-graph-schema.md) is unchanged. IDs are
 deterministic UUIDs. Memberships retain source URLs, versioned sense keys where

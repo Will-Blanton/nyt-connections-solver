@@ -393,7 +393,7 @@ def test_yago_granular_roles_case_insensitive_matching_and_character_split(tmp_p
         'yago:Vertigo_generic_instance\trdfs:label\t"Vertigo"@en\t.',
         'yago:Vertigo_generic_instance\trdf:type\tyago:Buddy_film\t.',
     ]
-    report = yago_pools(a, ttl)
+    report = yago_pools(a, ttl, min_entity_sitelinks=0, min_role_member_sitelinks=0)
     assert report['matched_yago_entities'] == 5
     # schema:CreativeWork root superclass excluded; yago:Buddy_film retained
     assert pools(a, 'entity_class') == {
@@ -455,11 +455,62 @@ def test_yago_capital_cities_group_by_polity_type_and_recover_comma_places(tmp_p
         'yago:South_Africa\tyago:capital\tyago:Pretoria\t.',
         'yago:South_Africa\tyago:capital\tyago:Cape_Town\t.',
     ]
-    yago_pools(a, ttl)
+    yago_pools(a, ttl, min_entity_sitelinks=0, min_role_member_sitelinks=0)
     assert pools(a, 'capital_city') == {
         'yago:4.6:capital_of_type:yago:U_S_state': {'Austin', 'Lincoln', 'lincoln'},
         'yago:4.6:capital_of_polity:yago:South_Africa': {'Pretoria', 'Cape Town'},
     }
+    a.db.close()
+
+
+def test_yago_sitelinks_threshold_surnames_and_honorific_exclusion(tmp_path):
+    a = artifact(tmp_path, [
+        'Paul McCartney', 'McCartney', 'Aretha Franklin', 'Franklin',
+        'Obscure Guy', 'Guy', 'Mr.', 'Thriller', 'Beat It', 'Stub Song',
+    ])
+    ttl = [
+        # Mainstream pianists (>=50 sitelinks) with core-matched surnames -> emit surnames only
+        'yago:Paul_McCartney\trdfs:label\t"Paul McCartney"@en\t.',
+        'yago:Paul_McCartney\tschema:familyName\t"McCartney_surname"\t.',
+        'yago:Paul_McCartney\tyago:siteLinks\t"180"^^xsd:integer\t.',
+        'yago:Paul_McCartney\trdf:type\tyago:Pianist\t.',
+        'yago:Aretha_Franklin\trdfs:label\t"Aretha Franklin"@en\t.',
+        'yago:Aretha_Franklin\tschema:familyName\t"Franklin"\t.',
+        'yago:Aretha_Franklin\tyago:siteLinks\t"140"^^xsd:integer\t.',
+        'yago:Aretha_Franklin\trdf:type\tyago:Pianist\t.',
+        # Low-sitelinks stub pianist (<50) must be excluded
+        'yago:Obscure_Guy\trdfs:label\t"Obscure Guy"@en\t.',
+        'yago:Obscure_Guy\tschema:familyName\t"Guy"\t.',
+        'yago:Obscure_Guy\tyago:siteLinks\t"12"^^xsd:integer\t.',
+        'yago:Obscure_Guy\trdf:type\tyago:Pianist\t.',
+        # Trailing-dot honorific 'Mr.' must never match
+        'yago:Mr_Artist\trdfs:label\t"Mr."@en\t.',
+        'yago:Mr_Artist\tyago:siteLinks\t"90"^^xsd:integer\t.',
+        'yago:Mr_Artist\trdf:type\tyago:Pianist\t.',
+        'yago:Pianist\trdfs:label\t"Pianist"@en\t.',
+        # Role pool: pivot >=50, works >=10 pass; stub work (<10) excluded
+        'yago:Michael_Jackson\trdfs:label\t"Michael Jackson"@en\t.',
+        'yago:Michael_Jackson\tyago:siteLinks\t"320"^^xsd:integer\t.',
+        'yago:Thriller\trdfs:label\t"Thriller"@en\t.',
+        'yago:Thriller\tyago:siteLinks\t"80"^^xsd:integer\t.',
+        'yago:Thriller\tschema:performer\tyago:Michael_Jackson\t.',
+        'yago:Beat_It\trdfs:label\t"Beat It"@en\t.',
+        'yago:Beat_It\tyago:siteLinks\t"25"^^xsd:integer\t.',
+        'yago:Beat_It\tschema:performer\tyago:Michael_Jackson\t.',
+        'yago:Stub_Song\trdfs:label\t"Stub Song"@en\t.',
+        'yago:Stub_Song\tyago:siteLinks\t"3"^^xsd:integer\t.',
+        'yago:Stub_Song\tschema:performer\tyago:Michael_Jackson\t.',
+    ]
+    yago_pools(a, ttl)
+    assert pools(a, 'entity_class') == {
+        'yago:4.6:type:yago:Pianist': {'McCartney', 'Franklin'},
+    }
+    assert pools(a, 'performed_by') == {
+        'yago:4.6:performer:yago:Michael_Jackson': {'Thriller', 'Beat It'},
+    }
+    tags = json.loads(a.db.execute('''SELECT m.tags FROM memberships m JOIN relations r ON r.id=m.relation
+        WHERE r.family='entity_class' AND m.text='McCartney' ''').fetchone()[0])
+    assert 'sitelinks:180' in tags
     a.db.close()
 
 
