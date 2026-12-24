@@ -260,6 +260,7 @@ def phrases_and_spelling(artifact):
         # are excluded rather than silently stripped to manufacture word forms.
         if text.isalpha():
             folded = text.casefold()
+            non_acronym = sum(ch.isupper() for ch in text) <= 1
             anagrams[''.join(sorted(folded))][text] = []
             if len(folded) > 1 and folded == folded[::-1]:
                 spelling['palindrome'][text] = []
@@ -267,6 +268,10 @@ def phrases_and_spelling(artifact):
                 spelling['initial_double_letters'][text] = []
             if re.search(r'(.)\1(.)\2', folded):
                 spelling['consecutive_double_letters'][text] = []
+            if non_acronym and len(folded) >= 5 and len(set(folded)) >= 4 and list(folded) == sorted(folded):
+                spelling['alphabetical_letters'][text] = []
+            if non_acronym and len(folded) >= 4 and 'y' in folded and not (set(folded) & {'a', 'e', 'i', 'o', 'u'}):
+                spelling['y_only_vowels'][text] = []
     for (family, context), pool in phrases.items():
         label = f'{context} ___' if family == 'phrase_left_context' else f'___ {context}'
         artifact.add(family, 'linguabase:1.1:' + context, label, pool,

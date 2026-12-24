@@ -70,7 +70,7 @@ evidence; `relation_type` describes semantics.
 | `prefix_derivation` | Free core base stems combining with a bound Wiktionary prefix `prefix-___` to form a surface-transparent core word. |
 | `suffix_derivation` | Free core base stems combining with a bound Wiktionary suffix `___-suffix` to form a surface-transparent core word. |
 | `anagram` | Alphabetic single forms with the same case-insensitive letter multiset, requiring two spellings distinct beyond case. |
-| `orthographic_pattern` | Literal palindromes of length >1, alphabetic forms beginning with a doubled letter, or forms containing two consecutive doubled-letter pairs. |
+| `orthographic_pattern` | Literal palindromes of length >1, alphabetic forms beginning with a doubled letter, forms containing two consecutive doubled-letter pairs, non-acronym words of length >=5 with letters in alphabetical order (>=4 distinct letters), or non-acronym words of length >=4 whose only vowel letter is `y`. |
 | `homophone` | Forms sharing a complete CMUdict pronunciation, ignoring stress. |
 | `rhyme` | Forms sharing the phoneme suffix from the last primary-stressed vowel, or last secondary-stressed vowel when no primary exists; stress marks are ignored in the shared suffix. |
 | `alliteration` | Forms sharing the same initial consonant phoneme. Vowel onsets are excluded. |
