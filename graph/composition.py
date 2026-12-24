@@ -20,6 +20,7 @@ BASE_FAMILIES = (
 MIN_BASE_SIZE = 4
 MAX_BASE_SIZE = 80
 MAX_SUBSTRING_TARGET_FANOUT = 120
+TRIVIAL_TRAILING_EDITS = frozenset({'s', 'd', 'r', 'y', 'n'})
 
 INFLECTION_AND_DERIVATION_SUFFIXES = frozenset({
     's', 'es', 'ed', 'er', 'ers', 'est', 'ing', 'ings', 'ly', 'y',
@@ -210,6 +211,43 @@ def _build_affix_substring_indexes(alpha_by_folded, target_vocab, related):
     return pref_hits, suff_hits
 
 
+def _build_letter_edit_indexes(alpha_by_folded, target_vocab, related):
+    add_hits = defaultdict(set)
+    drop_hits = defaultdict(set)
+    swap_hits = defaultdict(set)
+    tails = defaultdict(list)
+
+    for wf, forms in alpha_by_folded.items():
+        if len(wf) >= 4:
+            tails[wf[1:]].append(wf)
+        if len(wf) >= 5:
+            for idx in range(len(wf)):
+                if idx > 0 and wf[idx] == wf[idx - 1]:
+                    continue
+                if idx == len(wf) - 1 and wf[-1] in TRIVIAL_TRAILING_EDITS:
+                    continue
+                target = wf[:idx] + wf[idx + 1:]
+                if len(target) >= 4 and target in target_vocab and (wf, target) not in related:
+                    add_hits[target].update(forms)
+
+    for target in target_vocab:
+        if len(target) >= 5:
+            for idx in range(len(target)):
+                if idx > 0 and target[idx] == target[idx - 1]:
+                    continue
+                if idx == len(target) - 1 and target[-1] in TRIVIAL_TRAILING_EDITS:
+                    continue
+                wf = target[:idx] + target[idx + 1:]
+                if wf in alpha_by_folded and (wf, target) not in related:
+                    drop_hits[target].update(alpha_by_folded[wf])
+        if len(target) >= 4:
+            for wf in tails.get(target[1:], ()):
+                if wf != target and (wf, target) not in related:
+                    swap_hits[target].update(alpha_by_folded[wf])
+
+    return add_hits, drop_hits, swap_hits
+
+
 def composition_pools(artifact, *, min_targets=4):
     base_pools, target_vocab = _load_eligible_base_pools(artifact, min_targets)
     alpha_by_folded = defaultdict(list)
@@ -220,6 +258,9 @@ def composition_pools(artifact, *, min_targets=4):
 
     homo_hits = _build_homophone_index(artifact, target_vocab)
     pref_hits, suff_hits = _build_affix_substring_indexes(
+        alpha_by_folded, target_vocab, related
+    )
+    add_hits, drop_hits, swap_hits = _build_letter_edit_indexes(
         alpha_by_folded, target_vocab, related
     )
 
@@ -248,6 +289,30 @@ def composition_pools(artifact, *, min_targets=4):
         suff_hits,
         min_targets=min_targets,
     )
+    add_emitted = _emit_compositions(
+        artifact,
+        'letter_add_to_set',
+        'Plus a letter from',
+        base_pools,
+        add_hits,
+        min_targets=min_targets,
+    )
+    drop_emitted = _emit_compositions(
+        artifact,
+        'letter_drop_to_set',
+        'Minus a letter from',
+        base_pools,
+        drop_hits,
+        min_targets=min_targets,
+    )
+    swap_emitted = _emit_compositions(
+        artifact,
+        'initial_swap_to_set',
+        'Changed initial letter from',
+        base_pools,
+        swap_hits,
+        min_targets=min_targets,
+    )
     return {
         'eligible_base_pools': len(base_pools),
         'distinct_alpha_targets': len(target_vocab),
@@ -257,6 +322,9 @@ def composition_pools(artifact, *, min_targets=4):
             'homophone_of_set': homophone_emitted,
             'prefix_of_set': prefix_emitted,
             'suffix_of_set': suffix_emitted,
+            'letter_add_to_set': add_emitted,
+            'letter_drop_to_set': drop_emitted,
+            'initial_swap_to_set': swap_emitted,
         },
         'policy': 'Derived over concrete/named base pools of size 4..80; outer words cannot belong to the base pool or be inflections/attested compounds/derivations of the target; requires >=4 distinct base targets and >=4 case-insensitively distinct outer forms, with target:<word> witnesses on edges.',
     }

@@ -89,6 +89,9 @@ evidence; `relation_type` describes semantics.
 | `homophone_of_set` | Non-acronym single-word forms outside a concrete/named base pool (size 4..80) that are CMUdict homophones of at least four distinct members of that base pool. |
 | `prefix_of_set` | Non-acronym single-word forms outside a concrete/named base pool (size 4..80) beginning with a >=3-letter member of that pool (plus >=2 trailing letters), excluding inflections, productive prefixes, attested compounds/derivations, and hyper-frequent stems (>120 matches), across >=4 distinct base targets. |
 | `suffix_of_set` | Non-acronym single-word forms outside a concrete/named base pool (size 4..80) ending with a >=3-letter member of that pool (plus >=2 leading letters), excluding inflections, productive affixes, attested compounds/derivations, and hyper-frequent endings (>120 matches), across >=4 distinct base targets. |
+| `letter_add_to_set` | Non-acronym single-word forms outside a concrete/named base pool (size 4..80) formed by inserting one letter into a >=4-letter member of that pool (excluding trivial trailing `-s`/`-d`/`-r`/`-y`/`-n` inflections and morphologically related pairs), across >=4 distinct base targets. |
+| `letter_drop_to_set` | Non-acronym single-word forms (>=4 letters) outside a concrete/named base pool (size 4..80) formed by deleting one letter from a >=5-letter member of that pool (excluding trivial trailing `-s`/`-d`/`-r`/`-y`/`-n` drops and morphologically related pairs), across >=4 distinct base targets. |
+| `initial_swap_to_set` | Non-acronym single-word forms (>=4 letters) outside a concrete/named base pool (size 4..80) formed by changing the initial letter of a member of that pool (excluding morphologically related pairs), across >=4 distinct base targets. |
 
 This covers the recorded foundational synonym, taxonomy, part/whole, attribute,
 polysemy, homonymy, category/named-set, phrase-completion, closed/hyphenated
@@ -103,9 +106,11 @@ rather than guessed to mean hyponymy or meronymy. Source assertions are
 accepted without LLM filtering, quality scores or a familiarity cutoff.
 
 These are not inferred from spelling or broad association. Derived compositional
-layers (`homophone_of_set` and additional surface transformations) operate
-deterministically over bounded concrete/named base pools (4..80 members) and
-record `target:<word>` witnesses on `RelationMembership.tags`. Other Linguabase
+layers (`homophone_of_set`, `prefix_of_set`, `suffix_of_set`,
+`letter_add_to_set`, `letter_drop_to_set`, `initial_swap_to_set`) operate
+deterministically over bounded concrete/named base pools (4..80 members),
+require at least four distinct base targets per emitted pool, and record
+`target:<word>` witnesses on `RelationMembership.tags`. Other Linguabase
 tables and model inference are outside this population.
 
 ## Identity and verification

@@ -545,3 +545,41 @@ def test_prefix_and_suffix_of_set_exclude_inflections_and_attested_compounds(tmp
         'derived:category:linguabase:1.1:Body parts': {'charm', 'spear', 'shorthand', 'bootleg'},
     }
     a.db.close()
+
+
+def test_letter_edit_compositions_add_drop_and_initial_swap(tmp_path):
+    words = [
+        # Currencies (>=4 letters) + 1 letter, plus trivial plural euros to reject
+        'euro', 'peso', 'lira', 'rand',
+        'neuro', 'pesto', 'libra', 'brand', 'euros', 'rands',
+        # Gems (>=5 letters) - 1 letter -> >=4-letter words
+        'pearl', 'coral', 'agate', 'amber',
+        'pear', 'coal', 'gate', 'amen',
+        # Colors (>=4 letters) with swapped initial letter (amber->ember? no, gold/lime/teal/rose)
+        'gold', 'lime', 'teal', 'rose',
+        'bold', 'time', 'seal', 'hose',
+    ]
+    a = artifact(tmp_path, words)
+    a.add('category', 'linguabase:1.1:Currencies', 'Currencies',
+          {w: [] for w in ('euro', 'peso', 'lira', 'rand')}, url='lb', tag='source:members_core')
+    a.add('category', 'linguabase:1.1:Gems', 'Gems',
+          {w: [] for w in ('pearl', 'coral', 'agate', 'amber')}, url='lb', tag='source:members_core')
+    a.add('category', 'linguabase:1.1:Colors', 'Colors',
+          {w: [] for w in ('gold', 'lime', 'teal', 'rose')}, url='lb', tag='source:members_core')
+    # Note: amber -> amen is not a 1-letter drop; add beryl -> berm? No: crane/slate/flute/grape -> cane/late/lute/rape
+    a.add('category', 'linguabase:1.1:FiveLetterSet', 'FiveLetterSet',
+          {w: [] for w in ('pearl', 'coral', 'agate', 'brand')}, url='lb', tag='source:members_core')
+    composition_pools(a)
+    assert pools(a, 'letter_add_to_set')['derived:category:linguabase:1.1:Currencies'] == {
+        'neuro', 'pesto', 'libra', 'brand',
+    }
+    assert pools(a, 'letter_drop_to_set')['derived:category:linguabase:1.1:FiveLetterSet'] == {
+        'pear', 'coal', 'gate', 'rand',
+    }
+    assert pools(a, 'initial_swap_to_set')['derived:category:linguabase:1.1:Colors'] == {
+        'bold', 'time', 'seal', 'hose',
+    }
+    tags = json.loads(a.db.execute('''SELECT m.tags FROM memberships m JOIN relations r ON r.id=m.relation
+        WHERE r.family='letter_add_to_set' AND m.text='pesto' ''').fetchone()[0])
+    assert 'target:peso' in tags
+    a.db.close()
