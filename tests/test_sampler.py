@@ -12,6 +12,7 @@ from generate import _pick_group_tiles, score_board_incidence  # noqa: E402
 from tiers import (  # noqa: E402
     FamiliarityIndex,
     is_function_word,
+    is_pronoun_clause,
     is_self_referential,
     stem_or_token_collision,
 )
@@ -42,8 +43,46 @@ def test_function_words_and_self_reference_blocked():
     assert is_function_word('in')
     assert is_function_word('The')
     assert not is_function_word('sector')
+    assert is_pronoun_clause('I disagree')
+    assert is_pronoun_clause("I'm fine")
+    assert not is_pronoun_clause('traffic jam')
+    assert not is_pronoun_clause('extra large')
     assert is_self_referential('athlete', 'Works performed by — Athlete (band): English indie rock band')
     assert not is_self_referential('tourist', 'Works performed by — Athlete (band): English indie rock band')
+
+
+def test_rhyme_requires_diverse_spelling_endings():
+    fam = _stub_familiarity({
+        'corrects': 3000, 'detects': 4000, 'neglects': 5000, 'suspects': 2000,
+        'mood': 1000, 'rude': 2000, 'sued': 3000, 'queue': 4000,
+    })
+    # Visually identical -cts endings must be rejected
+    uniform_rhyme = [{'text': w, 'tags': []} for w in ('corrects', 'detects', 'neglects', 'suspects')]
+    assert _pick_group_tiles(
+        uniform_rhyme,
+        relation_type='rhyme',
+        label='Rhyme — EH K T S',
+        tier='purple',
+        used_folded=set(),
+        placed_words=[],
+        familiarity=fam,
+        rng=random.Random(1),
+    ) is None
+
+    # Diverse spelling endings (-ood, -ude, -ued, -eue) pass
+    diverse_rhyme = [{'text': w, 'tags': []} for w in ('mood', 'rude', 'sued', 'queue')]
+    picked = _pick_group_tiles(
+        diverse_rhyme,
+        relation_type='rhyme',
+        label='Rhyme — UW D',
+        tier='purple',
+        used_folded=set(),
+        placed_words=[],
+        familiarity=fam,
+        rng=random.Random(1),
+    )
+    assert picked is not None
+    assert len(picked[0]) == 4
 
 
 def test_blue_proper_noun_pool_prefers_capitalized_and_blocks_homographs():

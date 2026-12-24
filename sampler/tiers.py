@@ -125,8 +125,22 @@ def is_compositional(relation_type: str) -> bool:
     return relation_type in COMPOSITIONAL_FAMILIES
 
 
+_SUBJECT_PRONOUNS = frozenset({
+    'i', 'you', 'we', 'he', 'she', 'they', 'it',
+    "i'm", "i've", "i'll", "i'd", "you're", "we're", "they're", "he's", "she's", "it's",
+})
+
+
 def is_function_word(text: str) -> bool:
     return text.casefold() in FUNCTION_WORDS
+
+
+def is_pronoun_clause(text: str) -> bool:
+    """Reject clause-like multi-word tiles starting with a subject pronoun (e.g. 'I disagree')."""
+    if ' ' not in text:
+        return False
+    first = text.split(' ', 1)[0].casefold()
+    return first in _SUBJECT_PRONOUNS
 
 
 def base_pool_key(relation_key: str) -> str | None:

@@ -47,8 +47,11 @@ nix develop -c uv run --with pytest python -m pytest -q --basetemp data/.pytest-
    plus board-wide stem/token collision blocking (`driving`/`drivers`,
    `sleepy`/`sleepiness`, `hairy`/`long-haired`, `slippery`/`slipping`,
    `potato salad`/`tuna salad`).
-3. **Closed-class stopword blocking:** Prepositions and articles (such as FrameNet
-   `in` evoking `Fields`) are excluded from board tiles.
+3. **Closed-class stopword & pronoun-clause blocking:** Prepositions and
+   articles (such as FrameNet `in` evoking `Fields`) and multi-word tiles
+   starting with subject pronouns (`I disagree`, `you know`) are excluded.
+   `rhyme` groups additionally require `>= 3` distinct 3-letter spelling endings
+   to avoid visually trivial rhymes (`CORRECTS/DETECTS/NEGLECTS/SUSPECTS`).
 4. **Blue proper-noun capitalization & self-reference blocking:** When a Blue pool
    has `>= 4` capitalized `TextualForm` members (e.g. `Human Biblical Figure`),
    only capitalized forms are eligible so lowercase common-word homographs (`put`,

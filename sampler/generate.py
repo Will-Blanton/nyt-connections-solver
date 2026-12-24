@@ -28,6 +28,7 @@ from tiers import (  # noqa: E402
     extract_target_witnesses,
     is_compositional,
     is_function_word,
+    is_pronoun_clause,
     is_self_referential,
     stem_or_token_collision,
 )
@@ -99,7 +100,7 @@ def _pick_group_tiles(
         folded = text.casefold()
         if folded in used_folded or folded in exclude_folded or folded in seen_folded:
             continue
-        if is_function_word(text):
+        if is_function_word(text) or is_pronoun_clause(text):
             continue
         if require_capitalized and not text[0].isupper():
             continue
@@ -142,10 +143,17 @@ def _pick_group_tiles(
     selected: list[dict] = []
     used_witnesses: set[str] = set()
     assigned_witness: dict[str, str] = {}
+    rhyme_suffix_counts: dict[str, int] = defaultdict(int)
+    rhyme_has_pair = False
 
     for cand in candidates:
         if any(stem_or_token_collision(cand['text'], prev['text']) for prev in selected):
             continue
+        if relation_type == 'rhyme':
+            suf = cand['folded'][-3:]
+            # Guarantee >=3 distinct 3-letter spelling endings across the 4 rhyming tiles.
+            if rhyme_suffix_counts[suf] >= 2 or (rhyme_suffix_counts[suf] == 1 and rhyme_has_pair):
+                continue
         if comp:
             avail = [w for w in cand['witnesses'] if w not in used_witnesses]
             if not avail:
@@ -153,6 +161,11 @@ def _pick_group_tiles(
             chosen_w = rng.choice(avail)
             used_witnesses.add(chosen_w)
             assigned_witness[cand['text']] = chosen_w
+        if relation_type == 'rhyme':
+            suf = cand['folded'][-3:]
+            rhyme_suffix_counts[suf] += 1
+            if rhyme_suffix_counts[suf] == 2:
+                rhyme_has_pair = True
         selected.append(cand)
         if len(selected) == 4:
             break
@@ -339,8 +352,10 @@ def sample_puzzle(
     rng: random.Random,
     *,
     target_bridges: int = 2,
+    min_bridges: int = 2,
+    min_difficulty: float = 6.0,
     max_pool_degree: int = DEFAULT_MAX_POOL_DEGREE,
-    max_attempts: int = 60,
+    max_attempts: int = 120,
 ) -> dict | None:
     """Construct one valid 4-tier, 4-distinct-relation_type Connections board via chain walk."""
     for _ in range(max_attempts):
@@ -511,6 +526,8 @@ def sample_puzzle(
         tier_rank = {t: i for i, t in enumerate(TIER_ORDER)}
         groups.sort(key=lambda g: tier_rank[g['tier']])
         metrics = score_board_incidence(groups, incidence_rows)
+        if metrics['bridges_5_for_4'] < min_bridges or metrics['difficulty_score'] < min_difficulty:
+            continue
         board = [w for g in groups for w in g['tiles']]
         rng.shuffle(board)
 
@@ -562,6 +579,8 @@ def main():
     parser.add_argument('--count', type=int, default=5, help='Number of puzzles to generate')
     parser.add_argument('--seed', type=int, default=42, help='PRNG seed')
     parser.add_argument('--target-bridges', type=int, default=2, help='Target 5-for-4 red-herring bridges per puzzle')
+    parser.add_argument('--min-bridges', type=int, default=2, help='Minimum 5-for-4 bridges required to accept a board')
+    parser.add_argument('--min-difficulty', type=float, default=6.0, help='Minimum structural difficulty score required')
     parser.add_argument('--max-pool-degree', type=int, default=DEFAULT_MAX_POOL_DEGREE)
     parser.add_argument('--seed-max-rank', type=int, default=15_000)
     parser.add_argument('--database', default='connections')
@@ -584,6 +603,8 @@ def main():
             seed_pool,
             rng,
             target_bridges=args.target_bridges,
+            min_bridges=args.min_bridges,
+            min_difficulty=args.min_difficulty,
             max_pool_degree=args.max_pool_degree,
         )
         if puzzle is None:
