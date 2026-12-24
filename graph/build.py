@@ -256,6 +256,11 @@ def phrases_and_spelling(artifact):
                     phrases['phrase_left_context', left][right] = []
                 if left in artifact.forms:
                     phrases['phrase_right_context', right][left] = []
+    non_acronym_alpha_folded = {
+        text.casefold()
+        for text in artifact.forms
+        if text.isalpha() and sum(ch.isupper() for ch in text) <= 1
+    }
     for text in sorted(artifact.forms):
         # Anagrams preserve all characters except case; phrases and punctuation
         # are excluded rather than silently stripped to manufacture word forms.
@@ -265,6 +270,8 @@ def phrases_and_spelling(artifact):
             anagrams[''.join(sorted(folded))][text] = []
             if len(folded) > 1 and folded == folded[::-1]:
                 spelling['palindrome'][text] = []
+            if non_acronym and len(folded) >= 4 and folded != folded[::-1] and folded[::-1] in non_acronym_alpha_folded:
+                spelling['semordnilap'][text] = []
             if len(folded) > 1 and folded[0] == folded[1]:
                 spelling['initial_double_letters'][text] = []
             if re.search(r'(.)\1(.)\2', folded):

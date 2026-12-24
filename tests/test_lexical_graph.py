@@ -124,7 +124,8 @@ def test_inverse_entailment_keeps_pivot_out(tmp_path):
 def test_phrase_direction_and_exact_anagrams(tmp_path):
     words = ['prime minister', 'prime number', 'prime', 'minister', 'number',
              'red ball', 'blue ball', 'red', 'blue', 'ball', 'rat', 'art', 'Rat', 'r-at',
-             'llama', 'ooze', 'almost', 'ghost', 'ACHOO', 'myth', 'lynx', 'CMYK']
+             'llama', 'ooze', 'almost', 'ghost', 'ACHOO', 'myth', 'lynx', 'CMYK',
+             'straw', 'warts', 'level', 'NATO', 'otan']
     a = artifact(tmp_path, words)
     phrases_and_spelling(a)
     assert pools(a, 'phrase_left_context')['linguabase:1.1:prime'] == {'minister', 'number'}
@@ -133,6 +134,7 @@ def test_phrase_direction_and_exact_anagrams(tmp_path):
     assert pools(a, 'orthographic_pattern')['initial_double_letters'] == {'llama', 'ooze'}
     assert pools(a, 'orthographic_pattern')['alphabetical_letters'] == {'almost', 'ghost'}
     assert pools(a, 'orthographic_pattern')['y_only_vowels'] == {'myth', 'lynx'}
+    assert pools(a, 'orthographic_pattern')['semordnilap'] == {'straw', 'warts'}
     a.db.close()
 
 
