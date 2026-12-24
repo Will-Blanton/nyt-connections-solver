@@ -8,6 +8,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'graph'))
 from build import Artifact, category_members, is_playable_form, normalize, phrases_and_spelling, vocabulary, wordnet
 from arcade import database_name, stable_id, validate_artifact
+from composition import composition_pools
 from framenet import framenet_entries, framenet_pools
 from pronunciation import sound_pools
 from wiktionary import wiktionary_pools
@@ -495,4 +496,28 @@ def test_vocabulary_tile_filter_drops_commas_long_phrases_and_adds_undotted_init
     # Multiword core phrases (>2 words) still license phrase completions for <=2-word vertices
     phrases_and_spelling(a)
     assert pools(a, 'phrase_left_context')['linguabase:1.1:out of'] == {'bounds', 'sight'}
+    a.db.close()
+
+
+def test_homophone_of_set_requires_four_distinct_base_targets_and_excludes_base_members(tmp_path):
+    words = ['bear', 'bare', 'deer', 'dear', 'hare', 'hair', 'moose', 'mousse', 'boar', 'bore']
+    a = artifact(tmp_path, words)
+    a.add('hyponym', 'wordnet:test:animal.n.01', 'Animals',
+          {w: [] for w in ('bear', 'deer', 'hare', 'moose')}, url='wn', tag='direct')
+    # Pool with only 3 distinct homophone-bearing targets must NOT emit homophone_of_set
+    a.add('hyponym', 'wordnet:test:small.n.01', 'Too few',
+          {w: [] for w in ('bear', 'deer', 'hare', 'boar')}, url='wn', tag='direct')
+    sound_pools(a, [
+        ('bear', ['B', 'EH1', 'R']), ('bare', ['B', 'EH1', 'R']),
+        ('deer', ['D', 'IH1', 'R']), ('dear', ['D', 'IH1', 'R']),
+        ('hare', ['HH', 'EH1', 'R']), ('hair', ['HH', 'EH1', 'R']),
+        ('moose', ['M', 'UW1', 'S']), ('mousse', ['M', 'UW1', 'S']),
+    ])
+    composition_pools(a)
+    assert pools(a, 'homophone_of_set') == {
+        'derived:hyponym:wordnet:test:animal.n.01': {'bare', 'dear', 'hair', 'mousse'},
+    }
+    tags = json.loads(a.db.execute('''SELECT m.tags FROM memberships m JOIN relations r ON r.id=m.relation
+        WHERE r.family='homophone_of_set' AND m.text='mousse' ''').fetchone()[0])
+    assert 'target:moose' in tags
     a.db.close()

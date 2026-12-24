@@ -86,6 +86,7 @@ evidence; `relation_type` describes semantics.
 | `part_of` | Core forms matching tracks, installments or components belonging to the same album, series or whole (`yago:partOf`). |
 | `member_of` | Core forms matching people, teams or states belonging to the same band, club, league or organization (`schema:memberOf`, `yago:playsIn`), keyed per role. |
 | `capital_city` | Core forms matching YAGO 4.6 capital cities (`yago:capital`), grouped by the parent polity's `rdf:type` class (such as national or U.S. state capitals) or by multi-capital polities. |
+| `homophone_of_set` | Non-acronym single-word forms outside a concrete/named base pool (size 4..80) that are CMUdict homophones of at least four distinct members of that base pool. |
 
 This covers the recorded foundational synonym, taxonomy, part/whole, attribute,
 polysemy, homonymy, category/named-set, phrase-completion, closed/hyphenated
@@ -99,8 +100,10 @@ affixes). Category pools can combine roles: their labels are retained
 rather than guessed to mean hyponymy or meronymy. Source assertions are
 accepted without LLM filtering, quality scores or a familiarity cutoff.
 
-These are not inferred from spelling or broad association. Letter-edit and
-substring-to-semantic compositions are deferred derived layers. Other Linguabase
+These are not inferred from spelling or broad association. Derived compositional
+layers (`homophone_of_set` and additional surface transformations) operate
+deterministically over bounded concrete/named base pools (4..80 members) and
+record `target:<word>` witnesses on `RelationMembership.tags`. Other Linguabase
 tables and model inference are outside this population.
 
 ## Identity and verification
