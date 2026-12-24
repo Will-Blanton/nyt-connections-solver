@@ -41,7 +41,7 @@ evidence; `relation_type` describes semantics.
 
 | `relation_type` | Members of the pool |
 | --- | --- |
-| `synonym` | Explicit lemmas of one WordNet synset. |
+| `synonym` | Explicit lemmas of one WordNet synset, or core synonyms of one Wiktionary lexical sense (including its headword). |
 | `hyponym` | Lemmas of direct child synsets sharing a hypernym: co-hyponyms, allowing synonyms within each child sense. |
 | `instance_hyponym` | Lemmas of direct named instances of one class. |
 | `part_meronym` | Parts of a particular whole. |
@@ -62,7 +62,7 @@ evidence; `relation_type` describes semantics.
 | `usage_domain` | Senses assigned to the same WordNet usage domain. |
 | `polysemy` | Alternative lemmas across multiple senses of a written pivot, excluding the pivot. At least two senses must contribute indexed alternatives. |
 | `homonym` | Core alternatives across at least two distinct numbered Wiktionary etymologies of a written pivot, excluding the pivot, where no single etymology covers all members. |
-| `category` | Linguabase `members_core`, restricted to the core vocabulary, retaining the source category label. |
+| `category` | Linguabase `members_core` or Wiktionary `en:*` topical category members, restricted to the core vocabulary and retaining the source category label. |
 | `phrase_left_context` | Core forms completing an attested core phrase `context ___`. |
 | `phrase_right_context` | Core forms completing an attested core phrase `___ context`. |
 | `compound_left_context` | Free core stems completing a Wiktionary-attested, surface-transparent closed or hyphenated core compound `context___`. |
@@ -91,10 +91,10 @@ polysemy, homonymy, category/named-set, phrase-completion, closed/hyphenated
 compound, prefix/suffix derivation, anagram, spelling, pronunciation,
 semantic-frame and syntactic/prepositional colligation mechanisms where these
 sources supply them. Pop-culture and named-entity coverage comes from YAGO 4.6 Wikipedia-backed
-encyclopedic facts (`entity_class` and the eight granular role families above),
-Linguabase `category` (`members_core`), and WordNet `instance_hyponym` /
-`member_meronym` (plus core phrases and affixes); Wiktionary topical categories
-are not ingested. Category pools can combine roles: their labels are retained
+encyclopedic facts (`entity_class` and the granular role families above),
+Linguabase `category` (`members_core`), Wiktionary `en:*` topical categories,
+and WordNet `instance_hyponym` / `member_meronym` (plus core phrases and
+affixes). Category pools can combine roles: their labels are retained
 rather than guessed to mean hyponymy or meronymy. Source assertions are
 accepted without LLM filtering, quality scores or a familiarity cutoff.
 

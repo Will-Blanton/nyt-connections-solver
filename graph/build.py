@@ -266,7 +266,7 @@ def build(path, source_dir, wn, cmu_entries, fn_entries=(), wiki_records=(), yag
         'pipeline_sha256': {p.name: checksum(p) for p in sorted((ROOT / 'graph').glob('*.py'))},
         'schema_sha256': {p.name: checksum(p) for p in sorted((ROOT / 'schema/arcadedb').glob('*.sql'))},
         'identity': 'NFC, trim, English, case-sensitive vertices (CMUdict and YAGO entity titles matched case-insensitively to existing core vertices with source witnesses on edges); minimum two distinct forms per relation',
-        'scope': 'Linguabase core vocabulary/categories; WordNet pointers; phrase and spelling pools; CMUdict rhyme, homophone and alliteration; FrameNet 1.7 semantic frames and syntactic colligations; Wiktionary etymological homonyms, preposition colligations, closed/hyphenated compounds and prefix/suffix derivations; YAGO 4.6 Wikipedia-backed encyclopedic classes and role pools. No model inference.'}
+        'scope': 'Linguabase core vocabulary/categories; WordNet pointers; phrase and spelling pools; CMUdict rhyme, homophone and alliteration; FrameNet 1.7 semantic frames and syntactic colligations; Wiktionary sense synonyms, en:* topical categories, etymological homonyms, preposition colligations, closed/hyphenated compounds and prefix/suffix derivations; YAGO 4.6 Wikipedia-backed encyclopedic classes and role pools. No model inference.'}
     artifact.db.execute('INSERT INTO metadata VALUES(?,?)', ('build', json.dumps(report)))
     artifact.db.commit()
     artifact.db.execute('PRAGMA wal_checkpoint(TRUNCATE)')

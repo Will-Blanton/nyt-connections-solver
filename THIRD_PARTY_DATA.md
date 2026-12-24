@@ -79,9 +79,9 @@ Changes made in this repository: [graph/wiktionary.py](graph/wiktionary.py)
 filters the `2026-10-30` Kaikki dump (pinned by SHA-256 in
 [graph/sources.json](graph/sources.json) because Kaikki updates
 `raw-wiktextract-data.jsonl.gz` in place upstream) to English core-vocabulary
-forms and extracts multi-etymology `homonym` pools, governed-preposition
-`colligation` pools, and surface-transparent `compound`/`affix` morphology
-pools. The optional solver feature builder separately extracts compact headword
+forms and extracts sense-level `synonym` pools, `en:*` topical `category`
+pools, multi-etymology `homonym` pools, governed-preposition `colligation`
+pools, and surface-transparent `compound`/`affix` morphology pools. The optional solver feature builder separately extracts compact headword
 phrase completions.
 
 ## YAGO 4.6 Knowledge Base

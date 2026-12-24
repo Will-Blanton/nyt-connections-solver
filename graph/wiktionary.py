@@ -22,6 +22,10 @@ WITH_PREP_RE = re.compile(r'^with\s+["“\'‘]?([A-Za-z]+(?:\s+of)?)["”\'’]
 MORPHOLOGY_TEMPLATES = frozenset({
     'compound', 'com', 'affix', 'af', 'prefix', 'pre', 'suffix', 'suf',
 })
+EXCLUDED_TOPIC_SUBSTRINGS = (
+    'all topics', 'list of sets', 'terms with', 'entries with',
+    'pages with', 'lemmas', 'requests for', 'undefined derivations',
+)
 
 
 def _normalize(text):
@@ -135,12 +139,28 @@ def _record_morphology(record, word, forms):
                 yield 'compound_right_context', right, f'___{right}', left, witness
 
 
+def _valid_topic_category(raw_cat):
+    if not raw_cat.startswith('en:'):
+        return None
+    topic = _normalize(raw_cat[3:])
+    if not topic:
+        return None
+    lowered = topic.casefold()
+    if any(bad in lowered for bad in EXCLUDED_TOPIC_SUBSTRINGS):
+        return None
+    return topic
+
+
 def wiktionary_pools(artifact, records):
     homonyms = defaultdict(lambda: defaultdict(set))
     colligations = defaultdict(lambda: defaultdict(set))
     colligation_tags = defaultdict(lambda: defaultdict(set))
     morphology = defaultdict(lambda: defaultdict(set))
     morphology_labels = {}
+    topics = defaultdict(lambda: defaultdict(set))
+    sense_ordinals = defaultdict(int)
+    seen_sense_synsets = set()
+    sense_synonym_pools = 0
     english_records = matched_records = 0
     for record in records:
         if record.get('lang_code') != 'en':
@@ -150,19 +170,75 @@ def wiktionary_pools(artifact, records):
         if word not in artifact.forms:
             continue
         matched_records += 1
+        pos = _normalize(str(record.get('pos') or 'term'))
         etym = record.get('etymology_number')
+        etym_tag = str(etym).strip() if etym is not None and str(etym).strip() else '1'
         if etym is not None and str(etym).strip():
-            etym_key = f'wiktionary:{WIKTIONARY_VERSION}:{word}:etym.{str(etym).strip()}'
+            etym_key = f'wiktionary:{WIKTIONARY_VERSION}:{word}:etym.{etym_tag}'
             for alt in _record_synonyms(record):
                 if alt in artifact.forms and alt != word:
                     homonyms[word][alt].add(etym_key)
-        for sense in record.get('senses', ()):
+
+        senses = record.get('senses', ())
+        has_lexical_sense = False
+        for sense in senses:
+            if not (sense.get('form_of') or sense.get('alt_of')):
+                has_lexical_sense = True
+                sense_ordinals[word, etym_tag, pos] += 1
+                ord_num = sense_ordinals[word, etym_tag, pos]
+                sense_key = f'wiktionary:{WIKTIONARY_VERSION}:{word}:{etym_tag}:{pos}.{ord_num}'
+                syns = {word}
+                for item in sense.get('synonyms', ()):
+                    raw_syn = item.get('word', '')
+                    if raw_syn and 'Thesaurus:' not in raw_syn:
+                        norm_syn = _normalize(raw_syn)
+                        if norm_syn in artifact.forms:
+                            syns.add(norm_syn)
+                if len(syns) >= 2:
+                    dedup_key = (word, pos, frozenset(syns))
+                    if dedup_key not in seen_sense_synsets:
+                        seen_sense_synsets.add(dedup_key)
+                        glosses = sense.get('glosses') or ()
+                        gloss = _normalize(glosses[0]) if glosses else ''
+                        label = f'Synonyms — {word} ({pos}): {gloss}' if gloss else f'Synonyms — {word} ({pos})'
+                        artifact.add(
+                            'synonym',
+                            sense_key,
+                            label,
+                            {member: [sense_key] for member in syns},
+                            url=WIKTIONARY_URL,
+                            tag='source:wiktionary_sense',
+                        )
+                        sense_synonym_pools += 1
+                        if sense_synonym_pools % 10000 == 0:
+                            artifact.db.commit()
+
+                sids = [
+                    f'wiktionary:{WIKTIONARY_VERSION}:senseid.{_normalize(str(sid))}'
+                    for sid in sense.get('senseid', ())
+                    if str(sid).strip()
+                ]
+                for raw_cat in sense.get('categories', ()):
+                    topic = _valid_topic_category(raw_cat)
+                    if topic:
+                        topics[topic][word].update(sids)
+
             for prep, sids, witness_tag in _sense_colligations(sense):
                 colligations[prep][word].update(sids)
                 colligation_tags[prep][word].add(witness_tag)
+
+        if has_lexical_sense or not senses:
+            for raw_cat in record.get('categories', ()):
+                topic = _valid_topic_category(raw_cat)
+                if topic:
+                    topics[topic][word].update(())
+
         for family, pivot, label, member, witness_tag in _record_morphology(record, word, artifact.forms):
             morphology[family, pivot][member].add(witness_tag)
             morphology_labels[family, pivot] = label
+
+    seen_sense_synsets.clear()
+    sense_ordinals.clear()
 
     homonym_pivots = 0
     for pivot, members in sorted(homonyms.items()):
@@ -201,13 +277,24 @@ def wiktionary_pools(artifact, records):
             tag='source:wiktionary_morphology',
             member_tags=member_tags,
         )
+    for topic, members in sorted(topics.items()):
+        artifact.add(
+            'category',
+            f'wiktionary:{WIKTIONARY_VERSION}:en:{topic}',
+            topic,
+            members,
+            url=WIKTIONARY_URL,
+            tag='source:wiktionary_category',
+        )
     artifact.db.commit()
     return {
         'version': WIKTIONARY_VERSION,
         'english_records_scanned': english_records,
         'core_records_matched': matched_records,
+        'sense_synonym_pools': sense_synonym_pools,
+        'topical_categories': len(topics),
         'homonym_pivots': homonym_pivots,
         'preposition_colligations': len(colligations),
         'morphology_candidates': len(morphology),
-        'policy': 'English entries in core vocabulary; homonym pools require core alternatives across >=2 distinct numbered Wiktionary etymologies where no single etymology covers the entire pool; colligation pools extract closed-class governed prepositions from +obj/+preposition templates and strict with-preposition sense labels; morphology splits attested surface-transparent closed/hyphenated compounds from bound prefix/suffix derivations.',
+        'policy': 'English entries in core vocabulary; sense-level synonym pools (deduplicated per headword/POS); en:* topical categories (maintenance categories excluded); homonym pools across >=2 distinct numbered etymologies; governed-preposition colligations; surface-transparent closed/hyphenated compounds and bound prefix/suffix derivations.',
     }

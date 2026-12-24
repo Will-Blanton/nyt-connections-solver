@@ -405,3 +405,25 @@ def test_yago_granular_roles_case_insensitive_matching_and_character_split(tmp_p
         WHERE r.family='performed_by' AND r.key='yago:4.6:performer:yago:Matt_Damon' AND m.text='downsizing' ''').fetchone()[0])
     assert 'entity:yago:4.6:Downsizing_film' in tags
     a.db.close()
+
+
+def test_wiktionary_sense_synonyms_and_topical_categories_exclude_maintenance(tmp_path):
+    a = artifact(tmp_path, ['cone', 'arrow', 'limit', 'chug', 'bolt'])
+    records = [
+        {'lang_code': 'en', 'word': 'cone', 'pos': 'noun', 'senses': [
+            {'glosses': ['categorical cone'],
+             'synonyms': [{'word': 'limit'}, {'word': 'Thesaurus:cone'}],
+             'categories': ['en:Category theory', 'English terms with quotations', 'en:All topics']},
+            # Duplicate synonym set on a subsense must be deduplicated
+            {'glosses': ['special cone'], 'synonyms': [{'word': 'limit'}]},
+            # form_of redirect must not contribute synonyms or categories
+            {'form_of': [{'word': 'cones'}], 'synonyms': [{'word': 'bolt'}], 'categories': ['en:Category theory']},
+        ]},
+        {'lang_code': 'en', 'word': 'arrow', 'pos': 'noun',
+         'categories': ['en:Category theory', 'English lemmas'],
+         'senses': [{'glosses': ['morphism']}]},
+    ]
+    wiktionary_pools(a, records)
+    assert pools(a, 'synonym') == {'wiktionary:2026-10-30:cone:1:noun.1': {'cone', 'limit'}}
+    assert pools(a, 'category') == {'wiktionary:2026-10-30:en:Category theory': {'cone', 'arrow'}}
+    a.db.close()
