@@ -110,11 +110,14 @@ accepted without LLM filtering, quality scores or a familiarity cutoff.
 These are not inferred from spelling or broad association. Derived compositional
 layers (`homophone_of_set`, `prefix_of_set`, `suffix_of_set`, `infix_of_set`,
 `letter_add_to_set`, `letter_drop_to_set`, `initial_swap_to_set`,
-`anagram_of_set`, `reversal_of_set`) operate
-deterministically over bounded concrete/named base pools (4..80 members),
-require at least four distinct base targets per emitted pool, and record
-`target:<word>` witnesses on `RelationMembership.tags`. Other Linguabase
-tables and model inference are outside this population.
+`anagram_of_set`, `reversal_of_set`) operate deterministically over bounded
+concrete/named base pools (4..80 members), exclude base categories that are
+themselves fill-in-the-blank templates (`___`), bound-affix/spelling patterns
+(`-tion words`, `"OO" words`), phrase/idiom sets, or meta-linguistic/wordplay
+categories (preventing stacked multi-step transformations), require at least
+four distinct base targets per emitted pool, and record `target:<word>`
+witnesses on `RelationMembership.tags`. Other Linguabase tables and model
+inference are outside this population.
 
 ## Identity and verification
 

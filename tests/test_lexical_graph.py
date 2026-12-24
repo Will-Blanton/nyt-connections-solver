@@ -722,3 +722,24 @@ def test_infix_of_set_excludes_inflection_tails_and_boundary_compounds(tmp_path)
         WHERE r.family='infix_of_set' AND m.text='echinacea' ''').fetchone()[0])
     assert 'target:china' in tags
     a.db.close()
+
+
+def test_compositions_skip_transformation_and_blank_base_categories(tmp_path):
+    words = [
+        'china', 'peru', 'russia', 'spain',
+        'echinacea', 'superunleaded', 'prussian', 'mispainted',
+    ]
+    a = artifact(tmp_path, words)
+    # Concrete base category should emit infix_of_set
+    a.add('category', 'linguabase:1.1:Nations', 'Nations',
+          {w: [] for w in ('china', 'peru', 'russia', 'spain')},
+          url='lb', tag='source:members_core')
+    # Transformation / blank / meta-linguistic base categories must be skipped
+    for bad_label in ('carve out a ___', '-tion words', '"OO" words', 'homographs', '"gets" synonyms'):
+        a.add('category', f'linguabase:1.1:{bad_label}', bad_label,
+              {w: [] for w in ('china', 'peru', 'russia', 'spain')},
+              url='lb', tag='source:members_core')
+    report = composition_pools(a)
+    assert report['excluded_transformation_base_pools'] == 5
+    assert set(pools(a, 'infix_of_set')) == {'derived:category:linguabase:1.1:Nations'}
+    a.db.close()

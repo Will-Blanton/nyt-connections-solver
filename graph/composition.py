@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict, deque
 from functools import lru_cache
 
@@ -24,6 +25,30 @@ MAX_SUBSTRING_TARGET_FANOUT = 120
 MAX_INFIX_TARGET_FANOUT = 40
 TRIVIAL_TRAILING_EDITS = frozenset({'s', 'd', 'r', 'y', 'n'})
 INFIX_INFLECTION_TAILS = frozenset({'s', 'es', 'ed', 'er', 'ers', 'ing', 'ings', 'd', 'r', 'rs', 'st'})
+
+# Exclude base categories that are themselves fill-in-the-blank templates,
+# bound-affix/spelling patterns, or meta-linguistic/wordplay sets so derived
+# compositional pools never stack multi-step transformations.
+_TRANSFORMATION_BASE_RE = re.compile(
+    r'__|___|(?:\.\.\.)'
+    r'|(?:^|[\s"])-[A-Za-z]+|[A-Za-z]+-(?:[\s"]|$)'
+    r'|\b(?:anagrams?|homophones?|homographs?|homonyms?|palindromes?|semordnilaps?'
+    r'|rhymes?|rhyming|puns?|wordplay|acronyms?|abbreviations?|initialisms?|contractions?'
+    r'|prefixes?|suffixes?|affixes?|syllables?|vowels?|consonants?|spellings?|spelled'
+    r'|synonyms?|antonyms?|meanings?|phrases?|idioms?|proverbs?|function\s+words?'
+    r'|starting\s+with|ending\s+with|beginning\s+with|containing|minus\s+a|plus\s+a'
+    r'|words?\s+(?:with|that|ending|starting|beginning|containing))\b',
+    re.IGNORECASE,
+)
+_QUOTED_WORD_PATTERN_RE = re.compile(
+    r'"[^"]+"\s+(?:words?|verbs?|nouns?|adjectives?|adverbs?|names?|cities|claims)\b',
+    re.IGNORECASE,
+)
+
+
+def is_transformation_base_label(label):
+    """Return True if a base-pool label describes a phrase template, affix, or wordplay transformation."""
+    return bool(_TRANSFORMATION_BASE_RE.search(label) or _QUOTED_WORD_PATTERN_RE.search(label))
 
 INFLECTION_AND_DERIVATION_SUFFIXES = frozenset({
     's', 'es', 'ed', 'er', 'ers', 'est', 'ing', 'ings', 'ly', 'y',
@@ -87,7 +112,11 @@ def _load_eligible_base_pools(artifact, min_targets):
     ).fetchall()
     base_pools = []
     target_vocab = set()
+    skipped_transform = 0
     for rel_id, family, key, label in rows:
+        if is_transformation_base_label(label):
+            skipped_transform += 1
+            continue
         members = [
             row[0]
             for row in artifact.db.execute(
@@ -103,7 +132,7 @@ def _load_eligible_base_pools(artifact, min_targets):
             base_url = url_row[0] if url_row else CMU_URL
             base_pools.append((family, key, label, base_url, all_folded, alpha_targets))
             target_vocab.update(alpha_targets)
-    return base_pools, target_vocab
+    return base_pools, target_vocab, skipped_transform
 
 
 def _build_homophone_index(artifact, target_vocab):
@@ -361,7 +390,7 @@ def _build_anagram_and_reversal_indexes(alpha_by_folded, target_vocab, related):
 
 
 def composition_pools(artifact, wn=None, *, min_targets=4):
-    base_pools, target_vocab = _load_eligible_base_pools(artifact, min_targets)
+    base_pools, target_vocab, skipped_transform = _load_eligible_base_pools(artifact, min_targets)
     alpha_by_folded = defaultdict(list)
     for text in artifact.forms:
         if _non_acronym_alpha(text):
@@ -457,6 +486,7 @@ def composition_pools(artifact, wn=None, *, min_targets=4):
     )
     return {
         'eligible_base_pools': len(base_pools),
+        'excluded_transformation_base_pools': skipped_transform,
         'distinct_alpha_targets': len(target_vocab),
         'morphological_exclusions': len(related),
         'min_distinct_targets': min_targets,
@@ -471,5 +501,5 @@ def composition_pools(artifact, wn=None, *, min_targets=4):
             'anagram_of_set': anagram_emitted,
             'reversal_of_set': reversal_emitted,
         },
-        'policy': 'Derived over concrete/named base pools of size 4..80; outer words cannot belong to the base pool or be inflections/attested compounds/derivations of the target; requires >=4 distinct base targets and >=4 case-insensitively distinct outer forms, with target:<word> witnesses on edges.',
+        'policy': 'Derived over concrete/named base pools of size 4..80 (excluding fill-in-the-blank, affix/spelling, phrase, synonym/meaning, and wordplay base categories to prevent multi-step transformations); outer words cannot belong to the base pool or be inflections/attested compounds/derivations of the target; requires >=4 distinct base targets and >=4 case-insensitively distinct outer forms, with target:<word> witnesses on edges.',
     }
