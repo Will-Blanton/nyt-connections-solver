@@ -19,6 +19,22 @@ BASE_FAMILIES = (
 )
 MIN_BASE_SIZE = 4
 MAX_BASE_SIZE = 80
+MAX_SUBSTRING_TARGET_FANOUT = 120
+
+INFLECTION_AND_DERIVATION_SUFFIXES = frozenset({
+    's', 'es', 'ed', 'er', 'ers', 'est', 'ing', 'ings', 'ly', 'y',
+    'ies', 'ied', 'ier', 'iest', 'ful', 'less', 'ness', 'ment', 'ish',
+    'ist', 'ism', 'able', 'ible', 'ous', 'al', 'ic', 'ive', 'en', 'ern',
+    'ward', 'wards', 'wise', 'like', 'hood', 'ship', 'dom', 'age',
+    'ery', 'ary', 'ory', 'ion', 'tion', 'ation', 'ess', 'ble', 'ted',
+})
+PRODUCTIVE_PREFIXES = frozenset({
+    'un', 're', 'in', 'im', 'il', 'ir', 'dis', 'mis', 'non', 'pre',
+    'post', 'anti', 'auto', 'bi', 'co', 'counter', 'de', 'ex', 'fore',
+    'hyper', 'inter', 'mal', 'mega', 'micro', 'mid', 'mini', 'mono',
+    'multi', 'out', 'over', 'poly', 'pro', 'pseudo', 'semi', 'sub',
+    'super', 'tele', 'trans', 'tri', 'ultra', 'under', 'up', 'con', 'com',
+})
 
 
 def _non_acronym_alpha(text):
@@ -114,9 +130,99 @@ def _emit_compositions(artifact, family, label_prefix, base_pools, hit_index, *,
     return emitted
 
 
+def _build_morphological_exclusions(artifact):
+    """Collect (outer_folded, target_folded) pairs linked by attested morphology or sense identity."""
+    related = set()
+    rows = artifact.db.execute(
+        '''
+        SELECT r.key, m.text, m.tags
+        FROM relations r JOIN memberships m ON m.relation = r.id
+        WHERE r.family IN (
+            'compound_left_context', 'compound_right_context',
+            'prefix_derivation', 'suffix_derivation'
+        )
+        '''
+    ).fetchall()
+    for key, text, tags_json in rows:
+        pivot = key.split(':', 2)[-1].strip('-').casefold()
+        stem = text.casefold()
+        for tag in json.loads(tags_json):
+            if tag.startswith(('compound:wiktionary:', 'derived:wiktionary:')):
+                whole = tag.split(':', 2)[-1].casefold()
+                related.update({
+                    (whole, stem), (whole, pivot),
+                    (stem, whole), (pivot, whole),
+                })
+
+    rel_ids = artifact.db.execute(
+        '''
+        SELECT id FROM relations
+        WHERE family IN ('derivational_relation', 'synonym')
+          AND key LIKE 'wordnet:%'
+        '''
+    ).fetchall()
+    for (rel_id,) in rel_ids:
+        words = [
+            w.casefold()
+            for (w,) in artifact.db.execute(
+                'SELECT text FROM memberships WHERE relation = ?', (rel_id,)
+            )
+            if w.isalpha()
+        ]
+        if len(words) <= 12:
+            for a in words:
+                for b in words:
+                    if a != b:
+                        related.add((a, b))
+    return related
+
+
+def _build_affix_substring_indexes(alpha_by_folded, target_vocab, related):
+    pref_raw = defaultdict(set)
+    suff_raw = defaultdict(set)
+    for wf, forms in alpha_by_folded.items():
+        # Hidden prefix: outer = target (>=3 chars) + remainder (>=2 chars)
+        for split_idx in range(3, len(wf) - 1):
+            target, rem = wf[:split_idx], wf[split_idx:]
+            if (target in target_vocab
+                    and target not in PRODUCTIVE_PREFIXES
+                    and rem not in INFLECTION_AND_DERIVATION_SUFFIXES
+                    and (wf, target) not in related):
+                if not (target.endswith('e') and (target[:-1] + rem) == wf):
+                    pref_raw[target].update(forms)
+        # Hidden suffix: outer = prefix (>=2 chars) + target (>=3 chars)
+        for split_idx in range(2, len(wf) - 2):
+            pre, target = wf[:split_idx], wf[split_idx:]
+            if (target in target_vocab
+                    and pre not in PRODUCTIVE_PREFIXES
+                    and target not in INFLECTION_AND_DERIVATION_SUFFIXES
+                    and (wf, target) not in related):
+                suff_raw[target].update(forms)
+
+    pref_hits = {
+        t: words for t, words in pref_raw.items()
+        if len({w.casefold() for w in words}) <= MAX_SUBSTRING_TARGET_FANOUT
+    }
+    suff_hits = {
+        t: words for t, words in suff_raw.items()
+        if len({w.casefold() for w in words}) <= MAX_SUBSTRING_TARGET_FANOUT
+    }
+    return pref_hits, suff_hits
+
+
 def composition_pools(artifact, *, min_targets=4):
     base_pools, target_vocab = _load_eligible_base_pools(artifact, min_targets)
+    alpha_by_folded = defaultdict(list)
+    for text in artifact.forms:
+        if _non_acronym_alpha(text):
+            alpha_by_folded[text.casefold()].append(text)
+    related = _build_morphological_exclusions(artifact)
+
     homo_hits = _build_homophone_index(artifact, target_vocab)
+    pref_hits, suff_hits = _build_affix_substring_indexes(
+        alpha_by_folded, target_vocab, related
+    )
+
     homophone_emitted = _emit_compositions(
         artifact,
         'homophone_of_set',
@@ -126,12 +232,31 @@ def composition_pools(artifact, *, min_targets=4):
         url_override=CMU_URL,
         min_targets=min_targets,
     )
+    prefix_emitted = _emit_compositions(
+        artifact,
+        'prefix_of_set',
+        'Starting with members of',
+        base_pools,
+        pref_hits,
+        min_targets=min_targets,
+    )
+    suffix_emitted = _emit_compositions(
+        artifact,
+        'suffix_of_set',
+        'Ending with members of',
+        base_pools,
+        suff_hits,
+        min_targets=min_targets,
+    )
     return {
         'eligible_base_pools': len(base_pools),
         'distinct_alpha_targets': len(target_vocab),
+        'morphological_exclusions': len(related),
         'min_distinct_targets': min_targets,
         'emitted': {
             'homophone_of_set': homophone_emitted,
+            'prefix_of_set': prefix_emitted,
+            'suffix_of_set': suffix_emitted,
         },
-        'policy': 'Derived over concrete/named base pools of size 4..80; outer words cannot belong to the base pool; requires >=4 distinct base targets and >=4 case-insensitively distinct outer forms, with target:<word> witnesses on edges.',
+        'policy': 'Derived over concrete/named base pools of size 4..80; outer words cannot belong to the base pool or be inflections/attested compounds/derivations of the target; requires >=4 distinct base targets and >=4 case-insensitively distinct outer forms, with target:<word> witnesses on edges.',
     }

@@ -521,3 +521,27 @@ def test_homophone_of_set_requires_four_distinct_base_targets_and_excludes_base_
         WHERE r.family='homophone_of_set' AND m.text='mousse' ''').fetchone()[0])
     assert 'target:moose' in tags
     a.db.close()
+
+
+def test_prefix_and_suffix_of_set_exclude_inflections_and_attested_compounds(tmp_path):
+    words = [
+        'arm', 'ear', 'hand', 'leg',
+        'armor', 'earnest', 'handsome', 'legend',
+        'arms', 'armful', 'armpit', 'pit',
+        'charm', 'spear', 'gear', 'shorthand', 'bootleg', 'unarm',
+    ]
+    a = artifact(tmp_path, words)
+    a.add('category', 'linguabase:1.1:Body parts', 'Body parts',
+          {w: [] for w in ('arm', 'ear', 'hand', 'leg')}, url='lb', tag='source:members_core')
+    # Attested Wiktionary compound armpit = arm + pit must be excluded from hidden prefix wordplay
+    a.add('compound_left_context', 'wiktionary:2026-10-30:arm', 'arm___',
+          {'pit': [], 'armor': []}, url='wk', tag='source:wiktionary_morphology',
+          member_tags={'pit': {'compound:wiktionary:armpit'}, 'armor': set()})
+    composition_pools(a)
+    assert pools(a, 'prefix_of_set') == {
+        'derived:category:linguabase:1.1:Body parts': {'armor', 'earnest', 'handsome', 'legend'},
+    }
+    assert pools(a, 'suffix_of_set') == {
+        'derived:category:linguabase:1.1:Body parts': {'charm', 'spear', 'shorthand', 'bootleg'},
+    }
+    a.db.close()

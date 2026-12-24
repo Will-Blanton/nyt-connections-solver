@@ -87,6 +87,8 @@ evidence; `relation_type` describes semantics.
 | `member_of` | Core forms matching people, teams or states belonging to the same band, club, league or organization (`schema:memberOf`, `yago:playsIn`), keyed per role. |
 | `capital_city` | Core forms matching YAGO 4.6 capital cities (`yago:capital`), grouped by the parent polity's `rdf:type` class (such as national or U.S. state capitals) or by multi-capital polities. |
 | `homophone_of_set` | Non-acronym single-word forms outside a concrete/named base pool (size 4..80) that are CMUdict homophones of at least four distinct members of that base pool. |
+| `prefix_of_set` | Non-acronym single-word forms outside a concrete/named base pool (size 4..80) beginning with a >=3-letter member of that pool (plus >=2 trailing letters), excluding inflections, productive prefixes, attested compounds/derivations, and hyper-frequent stems (>120 matches), across >=4 distinct base targets. |
+| `suffix_of_set` | Non-acronym single-word forms outside a concrete/named base pool (size 4..80) ending with a >=3-letter member of that pool (plus >=2 leading letters), excluding inflections, productive affixes, attested compounds/derivations, and hyper-frequent endings (>120 matches), across >=4 distinct base targets. |
 
 This covers the recorded foundational synonym, taxonomy, part/whole, attribute,
 polysemy, homonymy, category/named-set, phrase-completion, closed/hyphenated
