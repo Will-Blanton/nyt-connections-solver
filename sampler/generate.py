@@ -352,6 +352,12 @@ def _try_swap_repair(
     return score_board_incidence(groups, incidence_rows)['valid'], incidence_rows
 
 
+def canonical_base_key(relation_type: str, relation_key: str) -> str:
+    """Normalize both base pools and derived compositional pools to a shared base key for leakage checks."""
+    bkey = base_pool_key(relation_key)
+    return bkey if bkey is not None else f'{relation_type}:{relation_key}'
+
+
 def sample_puzzle(
     store: CypherStore,
     familiarity: FamiliarityIndex,
@@ -363,8 +369,12 @@ def sample_puzzle(
     min_difficulty: float = 6.0,
     max_pool_degree: int = DEFAULT_MAX_POOL_DEGREE,
     max_attempts: int = 120,
+    exclude_relation_ids: set[str] | None = None,
+    exclude_base_keys: set[str] | None = None,
 ) -> dict | None:
     """Construct one valid 4-tier, 4-distinct-relation_type Connections board via chain walk."""
+    blocked_ids = exclude_relation_ids or set()
+    blocked_bases = exclude_base_keys or set()
     for _ in range(max_attempts):
         # Start with Blue & Purple first so bridge expansion naturally connects
         # Blue/Purple to the rest of the board (filtering out isolated obscure pools).
@@ -411,8 +421,11 @@ def sample_puzzle(
                     )
                 for rel in _stratified_candidates(bridge_rows, rng, max_types=10, per_type=3):
                     rid = rel['id']
+                    ckey = canonical_base_key(rel['relation_type'], rel['relation_key'])
                     bkey = base_pool_key(rel['relation_key'])
-                    if rid in used_rel_ids or (bkey and bkey in used_base_keys):
+                    if (rid in used_rel_ids or rid in blocked_ids
+                            or ckey in blocked_bases
+                            or (bkey and bkey in used_base_keys)):
                         continue
                     members = store.run('members_of_relation', {'relation_id': rid})
                     picked = _pick_group_tiles(

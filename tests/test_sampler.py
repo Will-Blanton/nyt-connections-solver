@@ -8,7 +8,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'sampler'))
 
-from generate import _pick_group_tiles, score_board_incidence  # noqa: E402
+from generate import _pick_group_tiles, canonical_base_key, score_board_incidence  # noqa: E402
+from batch import extract_lockout_keys, verify_split_disjointness  # noqa: E402
 from tiers import (  # noqa: E402
     FamiliarityIndex,
     is_function_word,
@@ -205,3 +206,29 @@ def test_board_wide_stem_collision_and_incidence_scoring():
     # Adding an unused >=4 collision invalidates the board
     incidence.append({'id': 'rz', 'relation_type': 'category', 'label': 'RZ', 'matched_words': ['a1', 'b1', 'c1', 'd1'], 'degree': 20})
     assert score_board_incidence(groups, incidence)['valid'] is False
+
+
+def test_split_lockout_catches_relation_id_and_compositional_base_leakage():
+    val_puzzles = [{
+        'groups': [
+            {'relation_id': 'r1', 'relation_type': 'category', 'relation_key': 'linguabase:1.1:herbs'},
+            {'relation_id': 'r2', 'relation_type': 'prefix_of_set', 'relation_key': 'derived:category:linguabase:1.1:nations'},
+        ],
+    }]
+    # Train puzzle reusing the SAME base pool via a different compositional transform (infix_of_set)
+    leaky_train = [{
+        'groups': [
+            {'relation_id': 'r9', 'relation_type': 'infix_of_set', 'relation_key': 'derived:category:linguabase:1.1:nations'},
+        ],
+    }]
+    clean_train = [{
+        'groups': [
+            {'relation_id': 'r10', 'relation_type': 'category', 'relation_key': 'linguabase:1.1:planets'},
+        ],
+    }]
+    assert canonical_base_key('prefix_of_set', 'derived:category:linguabase:1.1:nations') == 'category:linguabase:1.1:nations'
+    assert canonical_base_key('category', 'linguabase:1.1:nations') == 'category:linguabase:1.1:nations'
+    rids, bkeys = extract_lockout_keys(val_puzzles)
+    assert 'r1' in rids and 'category:linguabase:1.1:nations' in bkeys
+    assert verify_split_disjointness(val_puzzles, leaky_train)['disjoint'] is False
+    assert verify_split_disjointness(val_puzzles, clean_train)['disjoint'] is True

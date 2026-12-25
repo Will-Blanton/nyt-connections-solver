@@ -13,6 +13,14 @@ in one terminal, then run:
 nix develop -c uv run python sampler/generate.py --count 5 --seed 42 --out data/samples/puzzles-v2.json
 ```
 
+For multi-threaded stratified batch generation with zero-leakage `train`/`val`
+relation and base-pool lockout:
+
+```console
+nix develop -c uv run python sampler/batch.py --count 300 --out-dir data/datasets/pilot-v1/val --workers 4 --max-relation-reuse 1 --shards 10
+nix develop -c uv run python sampler/batch.py --count 1200 --out-dir data/datasets/pilot-v1/train --workers 4 --max-relation-reuse 4 --lockout-from data/datasets/pilot-v1/val/puzzles.json --shards 24
+```
+
 Run unit tests (no ArcadeDB required):
 
 ```console
