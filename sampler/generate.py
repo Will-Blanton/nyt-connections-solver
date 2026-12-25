@@ -372,10 +372,12 @@ def sample_puzzle(
     exclude_relation_ids: set[str] | None = None,
     exclude_base_keys: set[str] | None = None,
     blue_pool_cache: list[dict] | None = None,
+    dead_blue_ids: set[str] | None = None,
 ) -> dict | None:
     """Construct one valid 4-tier, 4-distinct-relation_type Connections board via chain walk."""
     blocked_ids = exclude_relation_ids or set()
     blocked_bases = exclude_base_keys or set()
+    dead_blue = dead_blue_ids if dead_blue_ids is not None else set()
     for _ in range(max_attempts):
         # Start with Blue & Purple first so bridge expansion naturally connects
         # Blue/Purple to the rest of the board (filtering out isolated obscure pools).
@@ -478,6 +480,7 @@ def sample_puzzle(
                     if rel['relation_type'] in allowed_types
                     and rel['id'] not in used_rel_ids
                     and rel['id'] not in blocked_ids
+                    and rel['id'] not in dead_blue
                     and canonical_base_key(rel['relation_type'], rel['relation_key']) not in blocked_bases
                 ]
                 for rel in _stratified_candidates(eligible_blue, rng, max_types=10, per_type=4):
@@ -496,6 +499,8 @@ def sample_puzzle(
                         max_pool_degree=max_pool_degree,
                     )
                     if picked is None:
+                        if not placed_words:
+                            dead_blue.add(rid)
                         continue
                     tiles, witnesses, rem = picked
                     if placed_words:

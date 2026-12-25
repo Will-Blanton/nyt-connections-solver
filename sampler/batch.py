@@ -141,6 +141,7 @@ def generate_batch(
     buckets: dict[str, list[dict]] = {name: [] for name, *_ in DIFFICULTY_BANDS}
     rel_uses: Counter[str] = Counter()
     blocked_ids: set[str] = set(locked_ids)
+    dead_blue_ids: set[str] = set()
     attempts = 0
     max_total_attempts = max(count * 8, 500)
 
@@ -178,6 +179,7 @@ def generate_batch(
                 exclude_relation_ids=snapshot_blocked_ids,
                 exclude_base_keys=locked_bases,
                 blue_pool_cache=blue_pool_cache,
+                dead_blue_ids=dead_blue_ids,
             )
             if puzzle is None:
                 continue
