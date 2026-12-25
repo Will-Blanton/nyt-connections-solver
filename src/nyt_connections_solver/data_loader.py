@@ -1,11 +1,16 @@
 """Set/graph datasets: prepare original boards once and slice true partial states."""
 import ast
 import itertools
+import json
+from pathlib import Path
 import pandas as pd
 import torch
 from torch.utils.data import Dataset, DataLoader, default_collate
 from .edge_features.composer import EdgeFeatureComposer
 from .candidate_features import slice_candidate_features
+
+
+SYNTHETIC_TIER_ORDER = ('purple', 'blue', 'green', 'yellow')
 
 
 def load_connections(path):
@@ -26,6 +31,58 @@ def load_connections(path):
     frame['connections'] = frame['connections'].apply(
         lambda value: ast.literal_eval(value) if isinstance(value, str) else value)
     return frame.reset_index(drop=True)
+
+
+def load_synthetic_connections(path, *, prefix=None):
+    """Read synthetic sampler JSON into the same DataFrame schema as load_connections.
+
+    Emits four rows per puzzle in (Purple, Blue, Green, Yellow) order with
+    unique ``date`` identifiers (``<prefix>:<index:05d>``) that never collide
+    with historical ``YYYY-MM-DD`` dates.
+    """
+    source = Path(path)
+    payload = json.loads(source.read_text(encoding='utf-8'))
+    if isinstance(payload, dict) and 'puzzles' in payload:
+        puzzles = payload['puzzles']
+    elif isinstance(payload, list):
+        puzzles = payload
+    else:
+        raise ValueError(f'Expected a JSON list of puzzles in {source}')
+    if not puzzles:
+        raise ValueError(f'Synthetic dataset {source} contains no puzzles')
+
+    id_prefix = source.stem if prefix is None else str(prefix)
+    if not id_prefix:
+        raise ValueError('Synthetic dataset prefix must be nonempty')
+
+    rows = []
+    for index, puzzle in enumerate(puzzles):
+        puzzle_id = f'{id_prefix}:{index:05d}'
+        groups = puzzle.get('groups') if isinstance(puzzle, dict) else None
+        if not isinstance(groups, list) or len(groups) != 4:
+            raise ValueError(f'Synthetic puzzle {puzzle_id} must have four groups')
+        by_tier = {}
+        for group in groups:
+            if not isinstance(group, dict):
+                raise ValueError(f'Synthetic puzzle {puzzle_id} has a non-dict group')
+            tier = str(group.get('tier', '')).strip().lower()
+            if tier not in SYNTHETIC_TIER_ORDER or tier in by_tier:
+                raise ValueError(f'Synthetic puzzle {puzzle_id} has invalid or duplicate tier {tier!r}')
+            tiles = group.get('tiles')
+            if not isinstance(tiles, list) or len(tiles) != 4 or any(
+                    not isinstance(tile, str) or not tile.strip() for tile in tiles):
+                raise ValueError(f'Synthetic puzzle {puzzle_id} tier {tier} must have four nonempty string tiles')
+            by_tier[tier] = (
+                str(group.get('label') or group.get('relation_key') or tier),
+                [tile.strip().lower() for tile in tiles],
+            )
+        ordered_tiles = [tile for tier in SYNTHETIC_TIER_ORDER for tile in by_tier[tier][1]]
+        if len(set(ordered_tiles)) != 16:
+            raise ValueError(f'Synthetic puzzle {puzzle_id} must have 16 distinct tiles')
+        for tier in SYNTHETIC_TIER_ORDER:
+            category, tiles = by_tier[tier]
+            rows.append({'date': puzzle_id, 'category': category, 'connections': tiles})
+    return pd.DataFrame(rows, columns=['date', 'category', 'connections'])
 
 
 def collate_keep_wordlists(batch):
