@@ -49,8 +49,14 @@ class CypherStore:
             p.stem: p.read_text(encoding='utf-8')
             for p in sorted(QUERIES_DIR.glob('*.cypher'))
         }
+        self._members_cache: dict[str, list[dict]] = {}
 
     def run(self, query_name: str, params: dict, *, limit: int = 5000) -> list[dict]:
+        if query_name == 'members_of_relation':
+            rid = params['relation_id']
+            cached = self._members_cache.get(rid)
+            if cached is not None:
+                return cached
         resp = self.client.request(
             'query/' + self.database,
             {
@@ -60,7 +66,10 @@ class CypherStore:
                 'limit': limit,
             },
         )
-        return resp.get('result', [])
+        rows = resp.get('result', [])
+        if query_name == 'members_of_relation' and len(self._members_cache) < 50_000:
+            self._members_cache[params['relation_id']] = rows
+        return rows
 
 
 def _pick_group_tiles(
