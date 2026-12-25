@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / 'graph'))
 sys.path.insert(0, str(ROOT / 'sampler'))
 
 from generate import CypherStore, canonical_base_key, sample_puzzle  # noqa: E402
-from tiers import DEFAULT_VOCAB_PATH, FamiliarityIndex  # noqa: E402
+from tiers import DEFAULT_VOCAB_PATH, TIERS, FamiliarityIndex  # noqa: E402
 
 DIFFICULTY_BANDS = (
     ('low', 0.0, 5.0, 0, 1),
@@ -122,6 +122,14 @@ def generate_batch(
     if locked_ids:
         print(f'Locked out {len(locked_ids)} relation_ids and {len(locked_bases)} base keys from {len(lockout_paths)} prior split(s)', flush=True)
 
+    # Pre-fetch all Blue Relation vertices once so workers sample Blue pools directly
+    # without wasting seed queries on words with no Blue memberships.
+    bootstrap_store = CypherStore(url, password_file, database)
+    blue_pool_cache = bootstrap_store.run(
+        'relations_by_types', {'relation_types': list(TIERS['blue'])}, limit=20_000
+    )
+    print(f'Pre-fetched {len(blue_pool_cache)} Blue candidate relations', flush=True)
+
     per_band = count // len(DIFFICULTY_BANDS)
     rem = count % len(DIFFICULTY_BANDS)
     band_targets = {
@@ -169,6 +177,7 @@ def generate_batch(
                 max_attempts=40,
                 exclude_relation_ids=snapshot_blocked_ids,
                 exclude_base_keys=locked_bases,
+                blue_pool_cache=blue_pool_cache,
             )
             if puzzle is None:
                 continue

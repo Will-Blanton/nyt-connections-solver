@@ -371,6 +371,7 @@ def sample_puzzle(
     max_attempts: int = 120,
     exclude_relation_ids: set[str] | None = None,
     exclude_base_keys: set[str] | None = None,
+    blue_pool_cache: list[dict] | None = None,
 ) -> dict | None:
     """Construct one valid 4-tier, 4-distinct-relation_type Connections board via chain walk."""
     blocked_ids = exclude_relation_ids or set()
@@ -468,7 +469,54 @@ def sample_puzzle(
                             bridged_tiers.add(g['tier'])
                     break
 
-            # 2) Fallback: expand from a fresh familiar seed word in this tier
+            # 2) Fallback: sample Blue directly from pre-fetched Blue pool list when available
+            #    (avoids wasting seed lookups on words with no Blue relations), otherwise expand
+            #    from a fresh familiar seed word in this tier.
+            if placed_group is None and tier == 'blue' and blue_pool_cache:
+                eligible_blue = [
+                    rel for rel in blue_pool_cache
+                    if rel['relation_type'] in allowed_types
+                    and rel['id'] not in used_rel_ids
+                    and rel['id'] not in blocked_ids
+                    and canonical_base_key(rel['relation_type'], rel['relation_key']) not in blocked_bases
+                ]
+                for rel in _stratified_candidates(eligible_blue, rng, max_types=10, per_type=4):
+                    rid = rel['id']
+                    members = store.run('members_of_relation', {'relation_id': rid})
+                    placed_words = [w for g in groups for w in g['tiles']]
+                    picked = _pick_group_tiles(
+                        members,
+                        relation_type=rel['relation_type'],
+                        label=rel['label'],
+                        tier=tier,
+                        used_folded=used_folded,
+                        placed_words=placed_words,
+                        familiarity=familiarity,
+                        rng=rng,
+                        max_pool_degree=max_pool_degree,
+                    )
+                    if picked is None:
+                        continue
+                    tiles, witnesses, rem = picked
+                    if placed_words:
+                        trial_inc = store.run('board_incidence', {'words': placed_words + tiles})
+                        trial_ids = used_rel_ids | {rid}
+                        if any(r['id'] not in trial_ids and len(r['matched_words']) >= 4 for r in trial_inc):
+                            continue
+                    placed_group = {
+                        'tier': tier,
+                        'relation_id': rid,
+                        'relation_type': rel['relation_type'],
+                        'relation_key': rel['relation_key'],
+                        'label': rel['label'],
+                        'tiles': tiles,
+                        'witnesses': witnesses,
+                        'pool_degree': len(members),
+                        'mean_core_rank': round(sum(familiarity.core_rank(w) for w in tiles) / 4.0, 1),
+                    }
+                    remainders[rid] = rem
+                    break
+
             if placed_group is None:
                 for _seed_try in range(18):
                     seed_word = rng.choice(seed_pool)
