@@ -1,0 +1,472 @@
+#!/usr/bin/env python3
+"""Train StandaloneCandidateGINE on synthetic (or mixed) puzzles and evaluate on NYT."""
+import argparse
+from collections import Counter
+from copy import deepcopy
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import sys
+from time import perf_counter
+
+import pandas as pd
+import torch
+from torch.utils.data import DataLoader
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'src'))
+
+from nyt_connections_solver.data_loader import (
+    collate_keep_wordlists,
+    load_connections,
+    load_synthetic_connections,
+    make_state_loaders,
+)
+from nyt_connections_solver.evaluation.feedback import evaluate_feedback_games
+from nyt_connections_solver.evaluation.search import Puzzle
+from nyt_connections_solver.feedback_search import FeedbackSearchHarness
+from nyt_connections_solver.graph_features import build_graph_features
+from nyt_connections_solver.harness import SearchHarness
+from nyt_connections_solver.training import (
+    build_model,
+    candidate_artifacts,
+    mixed_state_schedule,
+    probability_mass_with_floor,
+    train_fixed,
+    validate_splits,
+)
+
+COLORS = ('purple', 'blue', 'green', 'yellow')
+
+
+def write_json(path: Path, value) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + '.tmp')
+    tmp.write_text(json.dumps(value, indent=2) + '\n', encoding='utf-8')
+    tmp.replace(path)
+
+
+def frame_to_puzzles(frame: pd.DataFrame, ordered_dates: list[str] | None = None) -> list[Puzzle]:
+    """Convert a (date, category, connections) DataFrame into Puzzle objects."""
+    grouped = {
+        date: rows
+        for date, rows in frame.groupby('date', sort=False)['connections'].agg(list).items()
+    }
+    dates = ordered_dates if ordered_dates is not None else list(grouped.keys())
+    puzzles = []
+    for date in dates:
+        rows = grouped.get(date)
+        if rows is None or len(rows) != 4:
+            raise ValueError(f'Expected four groups for {date}, got {0 if rows is None else len(rows)}')
+        groups = tuple(tuple(row) for row in rows)
+        puzzles.append(
+            Puzzle(
+                date,
+                tuple(word for group in groups for word in group),
+                frozenset(map(frozenset, groups)),
+                groups,
+            )
+        )
+    return puzzles
+
+
+@torch.inference_mode()
+def evaluate_state_loss(model, loaders, artifacts, device, *, floor_weight=0.1, floor_beta=0.1):
+    """Mean probability_mass_with_floor loss averaged equally across 2/3/4-group states."""
+    model.eval()
+    per_size = {}
+    for size in (2, 3, 4):
+        idx = artifacts[size]['idx'].to(device)
+        y = artifacts[size]['y'].to(device)
+        total_loss = 0.0
+        total_items = 0
+        for batch in loaders[size]:
+            x = batch['x'].to(device)
+            edges = batch['edge_features'].to(device)
+            scores = model(x, group_idx=idx, edge_features=edges)
+            loss = probability_mass_with_floor(scores, y, weight=floor_weight, beta=floor_beta)
+            bsz = x.shape[0]
+            total_loss += loss.item() * bsz
+            total_items += bsz
+        per_size[size] = total_loss / max(1, total_items)
+    mean_loss = sum(per_size.values()) / 3.0
+    return mean_loss, per_size
+
+
+def train_with_val_selection(
+    model,
+    train_loaders,
+    val_loaders,
+    artifacts,
+    device,
+    *,
+    seed,
+    updates,
+    eval_every,
+    lr,
+    weight_decay,
+    floor_weight=0.1,
+    floor_beta=0.1,
+):
+    """Train on mixed 2/3/4-group states and keep the lowest validation-loss checkpoint."""
+    schedule = mixed_state_schedule(seed, updates)
+    device = torch.device(device)
+    model.to(device)
+    optimizer = torch.optim.AdamW(
+        (p for p in model.parameters() if p.requires_grad),
+        lr=lr,
+        weight_decay=weight_decay,
+    )
+    scaler = torch.amp.GradScaler(device.type, enabled=device.type == 'cuda')
+    labels = {s: {k: v.to(device) for k, v in a.items()} for s, a in artifacts.items()}
+    iterators = {s: iter(loader) for s, loader in train_loaders.items()}
+
+    history = []
+    best_val = float('inf')
+    best_update = 0
+    best_state = deepcopy({k: v.detach().cpu() for k, v in model.state_dict().items()})
+    running = 0.0
+    count = 0
+    started = perf_counter()
+
+    for step, size in enumerate(schedule, 1):
+        try:
+            batch = next(iterators[size])
+        except StopIteration:
+            iterators[size] = iter(train_loaders[size])
+            batch = next(iterators[size])
+        model.train()
+        optimizer.zero_grad(set_to_none=True)
+        scores = model(
+            batch['x'].to(device),
+            group_idx=labels[size]['idx'],
+            edge_features=batch['edge_features'].to(device),
+        )
+        loss = probability_mass_with_floor(
+            scores, labels[size]['y'], weight=floor_weight, beta=floor_beta
+        )
+        if not torch.isfinite(loss):
+            raise ValueError(f'Nonfinite training loss at update {step}')
+        scaler.scale(loss).backward()
+        scaler.step(optimizer)
+        scaler.update()
+        running += loss.item()
+        count += 1
+
+        if step % eval_every == 0 or step == updates:
+            val_loss, val_by_size = evaluate_state_loss(
+                model, val_loaders, artifacts, device,
+                floor_weight=floor_weight, floor_beta=floor_beta,
+            )
+            improved = val_loss < best_val
+            if improved:
+                best_val = val_loss
+                best_update = step
+                best_state = deepcopy({k: v.detach().cpu() for k, v in model.state_dict().items()})
+            row = {
+                'update': step,
+                'train_loss': running / count,
+                'val_loss': val_loss,
+                'val_loss_by_size': {str(k): v for k, v in val_by_size.items()},
+                'improved': improved,
+                'seconds': perf_counter() - started,
+            }
+            history.append(row)
+            marker = ' *' if improved else ''
+            print(
+                f"Update {step}/{updates} | train {row['train_loss']:.4f} | "
+                f"val {val_loss:.4f} (2g={val_by_size[2]:.3f}, 3g={val_by_size[3]:.3f}, 4g={val_by_size[4]:.3f}){marker}",
+                flush=True,
+            )
+            running = 0.0
+            count = 0
+            started = perf_counter()
+
+    model.load_state_dict(best_state)
+    return model.cpu().eval(), {
+        'updates_ran': updates,
+        'eval_every': eval_every,
+        'best_update': best_update,
+        'best_val_loss': best_val,
+        'history': history,
+        'state_updates': dict(Counter(schedule)),
+        'checkpoint_rule': 'lowest synthetic val probability_mass_with_floor',
+        'loss': 'probability_mass_with_floor',
+        'floor_weight': floor_weight,
+        'floor_beta': floor_beta,
+    }
+
+
+def evaluate_puzzles(model, nodes, edges, puzzles: list[Puzzle], device, *, beam_width=20, max_mistakes=4, seed=0):
+    """Run FeedbackSearchHarness on a list of Puzzle objects and compute per-color metrics."""
+    harness = SearchHarness.from_model(
+        model,
+        None,
+        input_dim=nodes.dim,
+        device=device,
+        node_feature_builder=nodes,
+        edge_feature_builder=edges.encode,
+        beam_width=beam_width,
+    )
+    search = FeedbackSearchHarness.from_harness(
+        harness,
+        beam_width=beam_width,
+        capture_trace=False,
+        full_board_weight=0.0,
+        score_mode='full_board',
+        weakest_group_weight=0.0,
+    )
+    result = evaluate_feedback_games(search, puzzles, max_mistakes=max_mistakes, seed=seed)
+    games = result.pop('games')
+    color_solved = Counter()
+    details = []
+    for game, puzzle in zip(games, puzzles):
+        group_to_color = {frozenset(group): color for group, color in zip(puzzle.ordered_groups, COLORS)}
+        solved_colors = [
+            group_to_color[frozenset(guess.guess)]
+            for guess in game['history']
+            if guess.outcome.value == 'correct'
+        ]
+        for color in solved_colors:
+            color_solved[color] += 1
+        details.append({
+            'date': game['date'],
+            'won': game['won'],
+            'correct_groups': game['correct_groups'],
+            'guesses': game['guesses'],
+            'mistakes': game['mistakes'],
+            'one_away': game['one_away'],
+            'first_guess_correct': game['first_guess_correct'],
+            'seconds': game['seconds'],
+            'solved_colors': solved_colors,
+        })
+    n = max(1, len(puzzles))
+    result['color_solve_rate'] = {color: color_solved[color] / n for color in COLORS}
+    result['color_solved_counts'] = {color: color_solved[color] for color in COLORS}
+    return {'summary': result, 'games': details}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--config', type=Path, default=ROOT / 'config/gine-baseline.json')
+    parser.add_argument('--train-json', type=Path, nargs='*', default=[],
+                        help='One or more synthetic JSON files for training')
+    parser.add_argument('--val-json', type=Path,
+                        help='Optional synthetic JSON file for validation checkpoint selection')
+    parser.add_argument('--include-nyt-train', action='store_true',
+                        help='Include NYT train split (1,089 puzzles) alongside --train-json')
+    parser.add_argument('--eval-nyt-split', choices=('test', 'all', 'none'), default='test')
+    parser.add_argument('--eval-val-games', action='store_true',
+                        help='Also run full feedback-search game eval on --val-json')
+    parser.add_argument('--output-dir', type=Path, required=True)
+    parser.add_argument('--cache-dir', type=Path, default=ROOT / 'data/feature_cache/graph')
+    parser.add_argument('--device', default='auto')
+    parser.add_argument('--seed', type=int)
+    parser.add_argument('--updates', type=int)
+    parser.add_argument('--eval-every', type=int, default=150)
+    parser.add_argument('--batch-size', type=int)
+    parser.add_argument('--beam-width', type=int, default=20)
+    parser.add_argument('--max-mistakes', type=int, default=4)
+    parser.add_argument('--threads', type=int, default=2)
+    args = parser.parse_args()
+
+    if not args.train_json and not args.include_nyt_train:
+        parser.error('Provide at least one --train-json or set --include-nyt-train')
+
+    config = json.loads(args.config.read_text(encoding='utf-8'))
+    splits = config['split_dates']
+    validate_splits(splits)
+    training = dict(config['training'])
+    for key in ('seed', 'updates', 'batch_size'):
+        value = getattr(args, key)
+        if value is not None:
+            training[key] = value
+    if training['updates'] < 3 or training['updates'] % 3:
+        parser.error('--updates must be a positive multiple of 3')
+    if args.eval_every < 3 or args.eval_every % 3:
+        parser.error('--eval-every must be a positive multiple of 3')
+
+    nyt_frame = load_connections(ROOT / config['dataset_path'])
+
+    train_frames = []
+    if args.include_nyt_train:
+        nyt_train = nyt_frame[nyt_frame['date'].isin(splits['train'])].copy()
+        if set(nyt_train['date']) != set(splits['train']):
+            raise ValueError('NYT CSV is missing configured training dates')
+        train_frames.append(nyt_train)
+    for idx, path in enumerate(args.train_json):
+        train_frames.append(load_synthetic_connections(path, prefix=f'syn{idx}_{path.stem}'))
+    train_frame = pd.concat(train_frames, ignore_index=True)
+
+    val_frame = load_synthetic_connections(args.val_json, prefix=f'val_{args.val_json.stem}') if args.val_json else None
+
+    eval_nyt_puzzles = []
+    if args.eval_nyt_split == 'test':
+        eval_nyt_puzzles = frame_to_puzzles(
+            nyt_frame[nyt_frame['date'].isin(splits['test'])],
+            ordered_dates=list(splits['test']),
+        )
+    elif args.eval_nyt_split == 'all':
+        eval_nyt_puzzles = frame_to_puzzles(nyt_frame)
+
+    resolved = ('cuda' if torch.cuda.is_available() else 'cpu') if args.device == 'auto' else args.device
+    device = torch.device(resolved)
+    torch.set_num_threads(args.threads)
+
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    run_meta = {
+        'timestamp_utc': datetime.now(timezone.utc).isoformat(),
+        'config': str(args.config),
+        'train_json': [str(p) for p in args.train_json],
+        'val_json': str(args.val_json) if args.val_json else None,
+        'include_nyt_train': args.include_nyt_train,
+        'train_puzzles': int(train_frame['date'].nunique()),
+        'val_puzzles': int(val_frame['date'].nunique()) if val_frame is not None else 0,
+        'eval_nyt_split': args.eval_nyt_split,
+        'eval_nyt_puzzles': len(eval_nyt_puzzles),
+        'training': training,
+        'eval_every': args.eval_every,
+        'beam_width': args.beam_width,
+        'max_mistakes': args.max_mistakes,
+        'device': str(device),
+    }
+    write_json(args.output_dir / 'run-config.json', run_meta)
+
+    print(
+        f"Preparing features: train={run_meta['train_puzzles']} puzzles, "
+        f"val={run_meta['val_puzzles']}, eval_nyt={len(eval_nyt_puzzles)} | device={device}",
+        flush=True,
+    )
+    t0 = perf_counter()
+    local_nltk = ROOT / 'data' / 'nltk_data'
+    if local_nltk.is_dir():
+        import nltk
+        if str(local_nltk) not in nltk.data.path:
+            nltk.data.path.insert(0, str(local_nltk))
+    from sentence_transformers import SentenceTransformer
+    encoder = SentenceTransformer(
+        config['embedding_model_name'],
+        revision=config['feature_options']['revision'],
+        device=str(device),
+    )
+    nodes, edges, metadata = build_graph_features(
+        encoder,
+        config['embedding_model_name'],
+        cache_dir=args.cache_dir,
+        **config['feature_options'],
+    )
+    if (
+        metadata != config['feature_metadata']
+        or list(edges.feature_names) != config['edge_feature_names']
+        or nodes.dim != config['model_config']['in_dim']
+        or edges.dim != config['model_config']['edge_dim']
+    ):
+        raise ValueError('Feature definitions/resources differ from config/gine-baseline.json')
+
+    train_datasets, _ = make_state_loaders(
+        train_frame, encoder, None, training['batch_size'],
+        shuffle=False, feature_builder=nodes, edge_providers=edges,
+    )
+    val_loaders = None
+    if val_frame is not None:
+        _, val_loaders = make_state_loaders(
+            val_frame, encoder, None, training['batch_size'],
+            shuffle=False, feature_builder=nodes, edge_providers=edges,
+        )
+    # Pre-warm cache for any NYT eval puzzles so encoder can stay off GPU during training & eval.
+    for puzzle in eval_nyt_puzzles:
+        nodes.encode(puzzle.words, convert_to_tensor=True)
+        edges.encode(puzzle.words)
+    print(f'Features prepared/cached in {perf_counter() - t0:.1f}s', flush=True)
+
+    encoder.to('cpu')
+    if device.type == 'cuda':
+        torch.cuda.empty_cache()
+
+    artifacts = candidate_artifacts()
+    model = build_model(config['model_config'], artifacts[4]['idx'], training['seed'])
+    train_loaders = {
+        size: DataLoader(
+            data,
+            batch_size=training['batch_size'],
+            shuffle=True,
+            collate_fn=collate_keep_wordlists,
+            generator=torch.Generator().manual_seed(training['seed'] + size),
+        )
+        for size, data in train_datasets.items()
+    }
+
+    if val_loaders is not None:
+        model, train_summary = train_with_val_selection(
+            model,
+            train_loaders,
+            val_loaders,
+            artifacts,
+            device,
+            seed=training['seed'],
+            updates=training['updates'],
+            eval_every=args.eval_every,
+            lr=training['lr'],
+            weight_decay=training['weight_decay'],
+            floor_weight=training['floor_weight'],
+            floor_beta=training['floor_beta'],
+        )
+    else:
+        model, train_summary = train_fixed(
+            model,
+            train_loaders,
+            artifacts,
+            device,
+            seed=training['seed'],
+            updates=training['updates'],
+            lr=training['lr'],
+            weight_decay=training['weight_decay'],
+            floor_weight=training['floor_weight'],
+            floor_beta=training['floor_beta'],
+            log_every=args.eval_every,
+        )
+
+    checkpoint_path = args.output_dir / 'model.pt'
+    torch.save(
+        {
+            'model_class': 'StandaloneCandidateGINE',
+            'model_config': config['model_config'],
+            'model_state_dict': model.state_dict(),
+            'embedding_model_name': config['embedding_model_name'],
+            'feature_metadata': metadata,
+            'edge_feature_names': list(edges.feature_names),
+            'dataset_path': str((ROOT / config['dataset_path']).resolve()),
+            'split_dates': splits,
+            'training_config': {**training, 'run_meta': run_meta},
+            'training_summary': train_summary,
+        },
+        checkpoint_path,
+    )
+    with checkpoint_path.open('rb') as stream:
+        checksum = hashlib.file_digest(stream, 'sha256').hexdigest()
+    write_json(args.output_dir / 'training-summary.json', train_summary)
+    print(f'Saved checkpoint {checkpoint_path} (sha256={checksum[:12]}...)', flush=True)
+
+    if args.eval_val_games and val_frame is not None:
+        val_puzzles = frame_to_puzzles(val_frame)
+        print(f'Evaluating on synthetic val ({len(val_puzzles)} puzzles)...', flush=True)
+        val_eval = evaluate_puzzles(
+            model, nodes, edges, val_puzzles, device,
+            beam_width=args.beam_width, max_mistakes=args.max_mistakes, seed=0,
+        )
+        write_json(args.output_dir / 'eval-synthetic-val.json', val_eval)
+        print('Synthetic val summary:', json.dumps(val_eval['summary'], indent=2), flush=True)
+
+    if eval_nyt_puzzles:
+        print(f'Evaluating on NYT ({args.eval_nyt_split}: {len(eval_nyt_puzzles)} puzzles)...', flush=True)
+        nyt_eval = evaluate_puzzles(
+            model, nodes, edges, eval_nyt_puzzles, device,
+            beam_width=args.beam_width, max_mistakes=args.max_mistakes, seed=0,
+        )
+        write_json(args.output_dir / f'eval-nyt-{args.eval_nyt_split}.json', nyt_eval)
+        print(f'NYT ({args.eval_nyt_split}) summary:', json.dumps(nyt_eval['summary'], indent=2), flush=True)
+
+
+if __name__ == '__main__':
+    main()
