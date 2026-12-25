@@ -47,6 +47,11 @@ TIERS: dict[str, tuple[str, ...]] = {
         'appears_in',
         'part_of',
         'capital_city',
+        'region_domain',
+        'polysemy',
+        'homonym',
+        'compound_left_context',
+        'compound_right_context',
     ),
     'purple': (
         'phrase_left_context',
@@ -115,7 +120,7 @@ MAX_COMPOSITIONAL_TARGET_RANK = 30_000
 
 # Minimum Wikipedia sitelinks on individual YAGO Blue member works/entities
 # (filters out minor TV guest credits / obscure works under famous pivots).
-MIN_BLUE_MEMBER_SITELINKS = 25
+MIN_BLUE_MEMBER_SITELINKS = 15
 
 DEFAULT_MAX_POOL_DEGREE = 150
 UNBOUNDED_POOL_FAMILIES = frozenset({'orthographic_pattern'})

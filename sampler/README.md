@@ -66,9 +66,12 @@ nix develop -c uv run --with pytest python -m pytest -q --basetemp data/.pytest-
    Biblical Figure`), only capitalized forms are eligible so lowercase
    common-word homographs (`put`, `salmon`) do not hijack frequency ranking.
    YAGO Blue member edges carrying `sitelinks:<N>` tags must meet
-   `sitelinks >= 25` to filter out minor credits/guest episodes under famous
-   pivots. Tiles matching the relation's own label pivot (e.g. `athlete` inside
-   `Works performed by — Athlete (band)`) are excluded.
+   `sitelinks >= 15` to filter out minor credits/guest episodes under famous
+   pivots. Blue also includes cultural/purple-lite families (`region_domain`,
+   `polysemy`, `homonym`, `compound_left_context`, `compound_right_context`),
+   while `used_types` guarantees all four groups on any board have distinct
+   `relation_type` values. Tiles matching the relation's own label pivot (e.g.
+   `athlete` inside `Works performed by — Athlete (band)`) are excluded.
 5. **Compositional witness quality:** Every compositional Purple group (`*_of_set`,
    `*_to_set`) requires 4 distinct `target:<word>` witnesses, and both the outer
    tile and its hidden target must pass Linguabase familiarity cutoffs. Two

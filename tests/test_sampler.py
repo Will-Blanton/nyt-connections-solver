@@ -116,7 +116,7 @@ def test_blue_work_sitelinks_floor_filters_minor_credits():
     })
     members = [
         {'text': 'Thriller', 'tags': ['sitelinks:80']},
-        {'text': 'Beat It', 'tags': ['sitelinks:35']},
+        {'text': 'Beat It', 'tags': ['sitelinks:20']},
         {'text': 'Bad', 'tags': ['sitelinks:40']},
         {'text': 'Billie Jean', 'tags': ['sitelinks:55']},
         {'text': 'Minor Credit', 'tags': ['sitelinks:12']},
