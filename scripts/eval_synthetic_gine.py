@@ -256,7 +256,7 @@ def main():
                         help='Optional synthetic JSON file for validation checkpoint selection')
     parser.add_argument('--include-nyt-train', action='store_true',
                         help='Include NYT train split (1,089 puzzles) alongside --train-json')
-    parser.add_argument('--eval-nyt-split', choices=('test', 'all', 'none'), default='test')
+    parser.add_argument('--eval-nyt-split', choices=('test', 'all', 'both', 'none'), default='test')
     parser.add_argument('--eval-val-games', action='store_true',
                         help='Also run full feedback-search game eval on --val-json')
     parser.add_argument('--output-dir', type=Path, required=True)
@@ -301,14 +301,14 @@ def main():
 
     val_frame = load_synthetic_connections(args.val_json, prefix=f'val_{args.val_json.stem}') if args.val_json else None
 
-    eval_nyt_puzzles = []
-    if args.eval_nyt_split == 'test':
-        eval_nyt_puzzles = frame_to_puzzles(
+    eval_nyt_sets = {}
+    if args.eval_nyt_split in ('test', 'both'):
+        eval_nyt_sets['test'] = frame_to_puzzles(
             nyt_frame[nyt_frame['date'].isin(splits['test'])],
             ordered_dates=list(splits['test']),
         )
-    elif args.eval_nyt_split == 'all':
-        eval_nyt_puzzles = frame_to_puzzles(nyt_frame)
+    if args.eval_nyt_split in ('all', 'both'):
+        eval_nyt_sets['all'] = frame_to_puzzles(nyt_frame)
 
     resolved = ('cuda' if torch.cuda.is_available() else 'cpu') if args.device == 'auto' else args.device
     device = torch.device(resolved)
@@ -324,7 +324,7 @@ def main():
         'train_puzzles': int(train_frame['date'].nunique()),
         'val_puzzles': int(val_frame['date'].nunique()) if val_frame is not None else 0,
         'eval_nyt_split': args.eval_nyt_split,
-        'eval_nyt_puzzles': len(eval_nyt_puzzles),
+        'eval_nyt_puzzles': {k: len(v) for k, v in eval_nyt_sets.items()},
         'training': training,
         'eval_every': args.eval_every,
         'beam_width': args.beam_width,
@@ -335,7 +335,7 @@ def main():
 
     print(
         f"Preparing features: train={run_meta['train_puzzles']} puzzles, "
-        f"val={run_meta['val_puzzles']}, eval_nyt={len(eval_nyt_puzzles)} | device={device}",
+        f"val={run_meta['val_puzzles']}, eval_nyt={run_meta['eval_nyt_puzzles']} | device={device}",
         flush=True,
     )
     t0 = perf_counter()
@@ -375,9 +375,13 @@ def main():
             shuffle=False, feature_builder=nodes, edge_providers=edges,
         )
     # Pre-warm cache for any NYT eval puzzles so encoder can stay off GPU during training & eval.
-    for puzzle in eval_nyt_puzzles:
-        nodes.encode(puzzle.words, convert_to_tensor=True)
-        edges.encode(puzzle.words)
+    seen_eval = set()
+    for puzzles in eval_nyt_sets.values():
+        for puzzle in puzzles:
+            if puzzle.date not in seen_eval:
+                seen_eval.add(puzzle.date)
+                nodes.encode(puzzle.words, convert_to_tensor=True)
+                edges.encode(puzzle.words)
     print(f'Features prepared/cached in {perf_counter() - t0:.1f}s', flush=True)
 
     encoder.to('cpu')
@@ -458,14 +462,14 @@ def main():
         write_json(args.output_dir / 'eval-synthetic-val.json', val_eval)
         print('Synthetic val summary:', json.dumps(val_eval['summary'], indent=2), flush=True)
 
-    if eval_nyt_puzzles:
-        print(f'Evaluating on NYT ({args.eval_nyt_split}: {len(eval_nyt_puzzles)} puzzles)...', flush=True)
+    for split_name, puzzles in eval_nyt_sets.items():
+        print(f'Evaluating on NYT ({split_name}: {len(puzzles)} puzzles)...', flush=True)
         nyt_eval = evaluate_puzzles(
-            model, nodes, edges, eval_nyt_puzzles, device,
+            model, nodes, edges, puzzles, device,
             beam_width=args.beam_width, max_mistakes=args.max_mistakes, seed=0,
         )
-        write_json(args.output_dir / f'eval-nyt-{args.eval_nyt_split}.json', nyt_eval)
-        print(f'NYT ({args.eval_nyt_split}) summary:', json.dumps(nyt_eval['summary'], indent=2), flush=True)
+        write_json(args.output_dir / f'eval-nyt-{split_name}.json', nyt_eval)
+        print(f'NYT ({split_name}) summary:', json.dumps(nyt_eval['summary'], indent=2), flush=True)
 
 
 if __name__ == '__main__':
