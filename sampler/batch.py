@@ -19,11 +19,12 @@ sys.path.insert(0, str(ROOT / 'sampler'))
 from generate import CypherStore, canonical_base_key, sample_puzzle  # noqa: E402
 from tiers import DEFAULT_VOCAB_PATH, TIERS, FamiliarityIndex  # noqa: E402
 
+# (name, min_diff, max_diff, min_bridges, target_bridges, share)
 DIFFICULTY_BANDS = (
-    ('low', 0.0, 5.0, 0, 1),
-    ('medium', 5.0, 8.0, 1, 2),
-    ('hard', 8.0, 12.0, 2, 2),
-    ('very_hard', 12.0, 999.0, 2, 3),
+    ('low', 0.0, 5.0, 0, 1, 0.25),
+    ('medium', 5.0, 8.0, 1, 2, 0.35),
+    ('hard', 8.0, 12.0, 2, 2, 0.30),
+    ('very_hard', 12.0, 999.0, 2, 3, 0.10),
 )
 
 
@@ -130,12 +131,9 @@ def generate_batch(
     )
     print(f'Pre-fetched {len(blue_pool_cache)} Blue candidate relations', flush=True)
 
-    per_band = count // len(DIFFICULTY_BANDS)
-    rem = count % len(DIFFICULTY_BANDS)
-    band_targets = {
-        name: per_band + (1 if idx < rem else 0)
-        for idx, (name, *_) in enumerate(DIFFICULTY_BANDS)
-    }
+    band_targets = {name: int(round(count * share)) for name, *_, share in DIFFICULTY_BANDS}
+    # Adjust rounding residual on 'medium' so targets sum to exact count
+    band_targets['medium'] += count - sum(band_targets.values())
 
     lock = threading.Lock()
     buckets: dict[str, list[dict]] = {name: [] for name, *_ in DIFFICULTY_BANDS}
@@ -146,7 +144,7 @@ def generate_batch(
     max_total_attempts = max(count * 8, 500)
 
     def _band_for(d: float) -> str | None:
-        for name, lo, hi, _, _ in DIFFICULTY_BANDS:
+        for name, lo, hi, *_ in DIFFICULTY_BANDS:
             if lo <= d < hi and len(buckets[name]) < band_targets[name]:
                 return name
         return None
@@ -163,7 +161,7 @@ def generate_batch(
                 attempts += 1
                 remaining = [b for b in DIFFICULTY_BANDS if len(buckets[b[0]]) < band_targets[b[0]]]
                 chosen = rng.choice(remaining)
-                _, lo, hi, min_b, tgt_b = chosen
+                _, lo, hi, min_b, tgt_b, _ = chosen
                 min_diff = lo if len(remaining) == 1 else 0.0
                 snapshot_blocked_ids = set(blocked_ids)
 
