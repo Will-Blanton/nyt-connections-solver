@@ -28,16 +28,34 @@ from nyt_connections_solver.evaluation.search import Puzzle
 from nyt_connections_solver.feedback_search import FeedbackSearchHarness
 from nyt_connections_solver.graph_features import build_graph_features
 from nyt_connections_solver.harness import SearchHarness
+from nyt_connections_solver.models import SetTransformer
 from nyt_connections_solver.training import (
     build_model,
     candidate_artifacts,
     mixed_state_schedule,
     probability_mass_with_floor,
+    seed_everything,
     train_fixed,
     validate_splits,
 )
 
 COLORS = ('purple', 'blue', 'green', 'yellow')
+
+
+def build_experiment_model(model_class: str, model_config: dict, group_idx: torch.Tensor, seed: int):
+    """Instantiate either StandaloneCandidateGINE or a pure node-based SetTransformer."""
+    if model_class == 'StandaloneCandidateGINE':
+        return build_model(model_config, group_idx, seed)
+    if model_class == 'SetTransformer':
+        seed_everything(seed)
+        return SetTransformer(group_idx=group_idx, **model_config)
+    raise ValueError(f'Unsupported model_class: {model_class}')
+
+
+def forward_model(model, x, group_idx, edge_features=None, *, uses_edges: bool):
+    if uses_edges:
+        return model(x, group_idx=group_idx, edge_features=edge_features)
+    return model(x, group_idx=group_idx)
 
 
 def write_json(path: Path, value) -> None:
@@ -72,10 +90,21 @@ def frame_to_puzzles(frame: pd.DataFrame, ordered_dates: list[str] | None = None
 
 
 @torch.inference_mode()
-def evaluate_state_loss(model, loaders, artifacts, device, *, floor_weight=0.1, floor_beta=0.1):
+def evaluate_state_loss(
+    model,
+    loaders,
+    artifacts,
+    device,
+    *,
+    floor_weight=0.1,
+    floor_beta=0.1,
+    uses_edges=True,
+    use_amp=False,
+):
     """Mean probability_mass_with_floor loss averaged equally across 2/3/4-group states."""
     model.eval()
     per_size = {}
+    amp_enabled = use_amp and device.type == 'cuda'
     for size in (2, 3, 4):
         idx = artifacts[size]['idx'].to(device)
         y = artifacts[size]['y'].to(device)
@@ -83,9 +112,10 @@ def evaluate_state_loss(model, loaders, artifacts, device, *, floor_weight=0.1, 
         total_items = 0
         for batch in loaders[size]:
             x = batch['x'].to(device)
-            edges = batch['edge_features'].to(device)
-            scores = model(x, group_idx=idx, edge_features=edges)
-            loss = probability_mass_with_floor(scores, y, weight=floor_weight, beta=floor_beta)
+            edges = batch['edge_features'].to(device) if uses_edges else None
+            with torch.amp.autocast(device.type, dtype=torch.bfloat16, enabled=amp_enabled):
+                scores = forward_model(model, x, idx, edges, uses_edges=uses_edges)
+                loss = probability_mass_with_floor(scores, y, weight=floor_weight, beta=floor_beta)
             bsz = x.shape[0]
             total_loss += loss.item() * bsz
             total_items += bsz
@@ -108,6 +138,10 @@ def train_with_val_selection(
     weight_decay,
     floor_weight=0.1,
     floor_beta=0.1,
+    uses_edges=True,
+    grad_accum=1,
+    use_amp=False,
+    grad_clip=1.0,
 ):
     """Train on mixed 2/3/4-group states and keep the lowest validation-loss checkpoint."""
     schedule = mixed_state_schedule(seed, updates)
@@ -118,7 +152,8 @@ def train_with_val_selection(
         lr=lr,
         weight_decay=weight_decay,
     )
-    scaler = torch.amp.GradScaler(device.type, enabled=device.type == 'cuda')
+    amp_enabled = use_amp and device.type == 'cuda'
+    scaler = torch.amp.GradScaler(device.type, enabled=(device.type == 'cuda' and not amp_enabled))
     labels = {s: {k: v.to(device) for k, v in a.items()} for s, a in artifacts.items()}
     iterators = {s: iter(loader) for s, loader in train_loaders.items()}
 
@@ -131,33 +166,47 @@ def train_with_val_selection(
     started = perf_counter()
 
     for step, size in enumerate(schedule, 1):
-        try:
-            batch = next(iterators[size])
-        except StopIteration:
-            iterators[size] = iter(train_loaders[size])
-            batch = next(iterators[size])
         model.train()
         optimizer.zero_grad(set_to_none=True)
-        scores = model(
-            batch['x'].to(device),
-            group_idx=labels[size]['idx'],
-            edge_features=batch['edge_features'].to(device),
-        )
-        loss = probability_mass_with_floor(
-            scores, labels[size]['y'], weight=floor_weight, beta=floor_beta
-        )
-        if not torch.isfinite(loss):
-            raise ValueError(f'Nonfinite training loss at update {step}')
-        scaler.scale(loss).backward()
-        scaler.step(optimizer)
-        scaler.update()
-        running += loss.item()
+        step_loss = 0.0
+        for _ in range(grad_accum):
+            try:
+                batch = next(iterators[size])
+            except StopIteration:
+                iterators[size] = iter(train_loaders[size])
+                batch = next(iterators[size])
+            x = batch['x'].to(device)
+            edges = batch['edge_features'].to(device) if uses_edges else None
+            with torch.amp.autocast(device.type, dtype=torch.bfloat16, enabled=amp_enabled):
+                scores = forward_model(model, x, labels[size]['idx'], edges, uses_edges=uses_edges)
+                loss = probability_mass_with_floor(
+                    scores, labels[size]['y'], weight=floor_weight, beta=floor_beta
+                )
+            if not torch.isfinite(loss):
+                raise ValueError(f'Nonfinite training loss at update {step}')
+            scaled_loss = loss / grad_accum
+            if scaler.is_enabled():
+                scaler.scale(scaled_loss).backward()
+            else:
+                scaled_loss.backward()
+            step_loss += loss.item() / grad_accum
+        if grad_clip and grad_clip > 0:
+            if scaler.is_enabled():
+                scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+        if scaler.is_enabled():
+            scaler.step(optimizer)
+            scaler.update()
+        else:
+            optimizer.step()
+        running += step_loss
         count += 1
 
         if step % eval_every == 0 or step == updates:
             val_loss, val_by_size = evaluate_state_loss(
                 model, val_loaders, artifacts, device,
                 floor_weight=floor_weight, floor_beta=floor_beta,
+                uses_edges=uses_edges, use_amp=use_amp,
             )
             improved = val_loss < best_val
             if improved:
@@ -195,6 +244,8 @@ def train_with_val_selection(
         'loss': 'probability_mass_with_floor',
         'floor_weight': floor_weight,
         'floor_beta': floor_beta,
+        'grad_accum': grad_accum,
+        'use_amp': amp_enabled,
     }
 
 
@@ -206,7 +257,7 @@ def evaluate_puzzles(model, nodes, edges, puzzles: list[Puzzle], device, *, beam
         input_dim=nodes.dim,
         device=device,
         node_feature_builder=nodes,
-        edge_feature_builder=edges.encode,
+        edge_feature_builder=(edges.encode if edges is not None else None),
         beam_width=beam_width,
     )
     search = FeedbackSearchHarness.from_harness(
@@ -261,6 +312,18 @@ def main():
     parser.add_argument('--eval-nyt-split', choices=('test', 'all', 'both', 'none'), default='test')
     parser.add_argument('--eval-val-games', action='store_true',
                         help='Also run full feedback-search game eval on --val-json')
+    parser.add_argument('--model-class', choices=('StandaloneCandidateGINE', 'SetTransformer'),
+                        default='StandaloneCandidateGINE')
+    parser.add_argument('--attn-width', type=int, default=256)
+    parser.add_argument('--attn-layers', type=int, default=2)
+    parser.add_argument('--attn-heads', type=int, default=8)
+    parser.add_argument('--lin-layers', type=int, default=2)
+    parser.add_argument('--lin-width', type=int, default=256)
+    parser.add_argument('--dropout', type=float, default=0.1)
+    parser.add_argument('--lr', type=float)
+    parser.add_argument('--weight-decay', type=float)
+    parser.add_argument('--grad-accum', type=int, default=1)
+    parser.add_argument('--amp', action='store_true', help='Use bfloat16 autocast on CUDA')
     parser.add_argument('--output-dir', type=Path, required=True)
     parser.add_argument('--cache-dir', type=Path, default=ROOT / 'data/feature_cache/graph')
     parser.add_argument('--device', default='auto')
@@ -280,7 +343,7 @@ def main():
     splits = config['split_dates']
     validate_splits(splits)
     training = dict(config['training'])
-    for key in ('seed', 'updates', 'batch_size'):
+    for key in ('seed', 'updates', 'batch_size', 'lr', 'weight_decay'):
         value = getattr(args, key)
         if value is not None:
             training[key] = value
@@ -289,6 +352,8 @@ def main():
             parser.error('--updates must be a positive multiple of 3')
         if args.eval_every < 3 or args.eval_every % 3:
             parser.error('--eval-every must be a positive multiple of 3')
+        if args.grad_accum < 1:
+            parser.error('--grad-accum must be >= 1')
 
     nyt_frame = load_connections(ROOT / config['dataset_path'])
 
@@ -314,6 +379,8 @@ def main():
 
     if args.eval_checkpoint:
         checkpoint = torch.load(args.eval_checkpoint, map_location='cpu', weights_only=True)
+        ckpt_class = checkpoint['model_class']
+        ckpt_uses_edges = ckpt_class == 'StandaloneCandidateGINE'
         from sentence_transformers import SentenceTransformer
         encoder = SentenceTransformer(
             checkpoint['embedding_model_name'],
@@ -326,30 +393,33 @@ def main():
             cache_dir=args.cache_dir,
             **checkpoint['feature_metadata']['options'],
         )
+        active_edges = edges if ckpt_uses_edges else None
         seen_eval = set()
         for puzzles in eval_nyt_sets.values():
             for puzzle in puzzles:
                 if puzzle.date not in seen_eval:
                     seen_eval.add(puzzle.date)
                     nodes.encode(puzzle.words, convert_to_tensor=True)
-                    edges.encode(puzzle.words)
+                    if active_edges is not None:
+                        active_edges.encode(puzzle.words)
         encoder.to('cpu')
         if device.type == 'cuda':
             torch.cuda.empty_cache()
         artifacts = candidate_artifacts()
-        model = build_model(checkpoint['model_config'], artifacts[4]['idx'], 0)
+        model = build_experiment_model(ckpt_class, checkpoint['model_config'], artifacts[4]['idx'], 0)
         model.load_state_dict(checkpoint['model_state_dict'])
         model.eval()
         for split_name, puzzles in eval_nyt_sets.items():
             print(f'Evaluating {args.eval_checkpoint} on NYT ({split_name}: {len(puzzles)} puzzles)...', flush=True)
             nyt_eval = evaluate_puzzles(
-                model, nodes, edges, puzzles, device,
+                model, nodes, active_edges, puzzles, device,
                 beam_width=args.beam_width, max_mistakes=args.max_mistakes, seed=0,
             )
             write_json(args.output_dir / f'eval-nyt-{split_name}.json', nyt_eval)
             print(f'NYT ({split_name}) summary:', json.dumps(nyt_eval['summary'], indent=2), flush=True)
         return
 
+    uses_edges = args.model_class == 'StandaloneCandidateGINE'
     train_frames = []
     if args.include_nyt_train:
         nyt_train = nyt_frame[nyt_frame['date'].isin(splits['train'])].copy()
@@ -362,9 +432,25 @@ def main():
 
     val_frame = load_synthetic_connections(args.val_json, prefix=f'val_{args.val_json.stem}') if args.val_json else None
 
+    if args.model_class == 'StandaloneCandidateGINE':
+        model_config = dict(config['model_config'])
+    else:
+        model_config = {
+            'in_dim': config['model_config']['in_dim'],
+            'lin_layers': args.lin_layers,
+            'lin_width': args.lin_width,
+            'attn_layers': args.attn_layers,
+            'attn_width': args.attn_width,
+            'attn_heads': args.attn_heads,
+            'dropout': args.dropout,
+        }
+
     run_meta = {
         'timestamp_utc': datetime.now(timezone.utc).isoformat(),
         'config': str(args.config),
+        'model_class': args.model_class,
+        'model_config': model_config,
+        'uses_edges': uses_edges,
         'train_json': [str(p) for p in args.train_json],
         'val_json': str(args.val_json) if args.val_json else None,
         'include_nyt_train': args.include_nyt_train,
@@ -373,6 +459,8 @@ def main():
         'eval_nyt_split': args.eval_nyt_split,
         'eval_nyt_puzzles': {k: len(v) for k, v in eval_nyt_sets.items()},
         'training': training,
+        'grad_accum': args.grad_accum,
+        'amp': args.amp,
         'eval_every': args.eval_every,
         'beam_width': args.beam_width,
         'max_mistakes': args.max_mistakes,
@@ -381,8 +469,9 @@ def main():
     write_json(args.output_dir / 'run-config.json', run_meta)
 
     print(
-        f"Preparing features: train={run_meta['train_puzzles']} puzzles, "
-        f"val={run_meta['val_puzzles']}, eval_nyt={run_meta['eval_nyt_puzzles']} | device={device}",
+        f"Preparing features ({args.model_class}, uses_edges={uses_edges}): "
+        f"train={run_meta['train_puzzles']} puzzles, val={run_meta['val_puzzles']}, "
+        f"eval_nyt={run_meta['eval_nyt_puzzles']} | device={device}",
         flush=True,
     )
     t0 = perf_counter()
@@ -398,23 +487,24 @@ def main():
         cache_dir=args.cache_dir,
         **config['feature_options'],
     )
-    if (
+    if uses_edges and (
         metadata != config['feature_metadata']
         or list(edges.feature_names) != config['edge_feature_names']
-        or nodes.dim != config['model_config']['in_dim']
-        or edges.dim != config['model_config']['edge_dim']
+        or nodes.dim != model_config['in_dim']
+        or edges.dim != model_config['edge_dim']
     ):
         raise ValueError('Feature definitions/resources differ from config/gine-baseline.json')
+    active_edges = edges if uses_edges else None
 
     train_datasets, _ = make_state_loaders(
         train_frame, encoder, None, training['batch_size'],
-        shuffle=False, feature_builder=nodes, edge_providers=edges,
+        shuffle=False, feature_builder=nodes, edge_providers=active_edges,
     )
     val_loaders = None
     if val_frame is not None:
         _, val_loaders = make_state_loaders(
             val_frame, encoder, None, training['batch_size'],
-            shuffle=False, feature_builder=nodes, edge_providers=edges,
+            shuffle=False, feature_builder=nodes, edge_providers=active_edges,
         )
     # Pre-warm cache for any NYT eval puzzles so encoder can stay off GPU during training & eval.
     seen_eval = set()
@@ -423,7 +513,8 @@ def main():
             if puzzle.date not in seen_eval:
                 seen_eval.add(puzzle.date)
                 nodes.encode(puzzle.words, convert_to_tensor=True)
-                edges.encode(puzzle.words)
+                if active_edges is not None:
+                    active_edges.encode(puzzle.words)
     print(f'Features prepared/cached in {perf_counter() - t0:.1f}s', flush=True)
 
     encoder.to('cpu')
@@ -431,7 +522,11 @@ def main():
         torch.cuda.empty_cache()
 
     artifacts = candidate_artifacts()
-    model = build_model(config['model_config'], artifacts[4]['idx'], training['seed'])
+    model = build_experiment_model(args.model_class, model_config, artifacts[4]['idx'], training['seed'])
+    n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    print(f'Model {args.model_class}: {n_params:,} trainable params | '
+          f'micro_batch={training["batch_size"]} x grad_accum={args.grad_accum} '
+          f'(effective={training["batch_size"] * args.grad_accum}) | amp={args.amp}', flush=True)
     train_loaders = {
         size: DataLoader(
             data,
@@ -457,8 +552,13 @@ def main():
             weight_decay=training['weight_decay'],
             floor_weight=training['floor_weight'],
             floor_beta=training['floor_beta'],
+            uses_edges=uses_edges,
+            grad_accum=args.grad_accum,
+            use_amp=args.amp,
         )
     else:
+        if not uses_edges or args.grad_accum != 1 or args.amp:
+            raise ValueError('Fixed training without --val-json currently requires StandaloneCandidateGINE with grad_accum=1')
         model, train_summary = train_fixed(
             model,
             train_loaders,
@@ -476,12 +576,12 @@ def main():
     checkpoint_path = args.output_dir / 'model.pt'
     torch.save(
         {
-            'model_class': 'StandaloneCandidateGINE',
-            'model_config': config['model_config'],
+            'model_class': args.model_class,
+            'model_config': model_config,
             'model_state_dict': model.state_dict(),
             'embedding_model_name': config['embedding_model_name'],
             'feature_metadata': metadata,
-            'edge_feature_names': list(edges.feature_names),
+            'edge_feature_names': list(edges.feature_names) if uses_edges else [],
             'dataset_path': str((ROOT / config['dataset_path']).resolve()),
             'split_dates': splits,
             'training_config': {**training, 'run_meta': run_meta},
@@ -498,7 +598,7 @@ def main():
         val_puzzles = frame_to_puzzles(val_frame)
         print(f'Evaluating on synthetic val ({len(val_puzzles)} puzzles)...', flush=True)
         val_eval = evaluate_puzzles(
-            model, nodes, edges, val_puzzles, device,
+            model, nodes, active_edges, val_puzzles, device,
             beam_width=args.beam_width, max_mistakes=args.max_mistakes, seed=0,
         )
         write_json(args.output_dir / 'eval-synthetic-val.json', val_eval)
@@ -507,7 +607,7 @@ def main():
     for split_name, puzzles in eval_nyt_sets.items():
         print(f'Evaluating on NYT ({split_name}: {len(puzzles)} puzzles)...', flush=True)
         nyt_eval = evaluate_puzzles(
-            model, nodes, edges, puzzles, device,
+            model, nodes, active_edges, puzzles, device,
             beam_width=args.beam_width, max_mistakes=args.max_mistakes, seed=0,
         )
         write_json(args.output_dir / f'eval-nyt-{split_name}.json', nyt_eval)
