@@ -480,8 +480,11 @@ def sample_puzzle(
                     )
                     for rel in _stratified_candidates(rel_rows, rng, max_types=6, per_type=2):
                         rid = rel['id']
+                        ckey = canonical_base_key(rel['relation_type'], rel['relation_key'])
                         bkey = base_pool_key(rel['relation_key'])
-                        if rid in used_rel_ids or (bkey and bkey in used_base_keys):
+                        if (rid in used_rel_ids or rid in blocked_ids
+                                or ckey in blocked_bases
+                                or (bkey and bkey in used_base_keys)):
                             continue
                         members = store.run('members_of_relation', {'relation_id': rid})
                         placed_words = [w for g in groups for w in g['tiles']]
