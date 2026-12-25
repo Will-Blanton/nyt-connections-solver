@@ -256,6 +256,8 @@ def main():
                         help='Optional synthetic JSON file for validation checkpoint selection')
     parser.add_argument('--include-nyt-train', action='store_true',
                         help='Include NYT train split (1,089 puzzles) alongside --train-json')
+    parser.add_argument('--eval-checkpoint', type=Path,
+                        help='Skip training and evaluate an existing checkpoint on --eval-nyt-split')
     parser.add_argument('--eval-nyt-split', choices=('test', 'all', 'both', 'none'), default='test')
     parser.add_argument('--eval-val-games', action='store_true',
                         help='Also run full feedback-search game eval on --val-json')
@@ -271,8 +273,8 @@ def main():
     parser.add_argument('--threads', type=int, default=2)
     args = parser.parse_args()
 
-    if not args.train_json and not args.include_nyt_train:
-        parser.error('Provide at least one --train-json or set --include-nyt-train')
+    if not args.eval_checkpoint and not args.train_json and not args.include_nyt_train:
+        parser.error('Provide at least one --train-json, --include-nyt-train, or --eval-checkpoint')
 
     config = json.loads(args.config.read_text(encoding='utf-8'))
     splits = config['split_dates']
@@ -282,24 +284,13 @@ def main():
         value = getattr(args, key)
         if value is not None:
             training[key] = value
-    if training['updates'] < 3 or training['updates'] % 3:
-        parser.error('--updates must be a positive multiple of 3')
-    if args.eval_every < 3 or args.eval_every % 3:
-        parser.error('--eval-every must be a positive multiple of 3')
+    if not args.eval_checkpoint:
+        if training['updates'] < 3 or training['updates'] % 3:
+            parser.error('--updates must be a positive multiple of 3')
+        if args.eval_every < 3 or args.eval_every % 3:
+            parser.error('--eval-every must be a positive multiple of 3')
 
     nyt_frame = load_connections(ROOT / config['dataset_path'])
-
-    train_frames = []
-    if args.include_nyt_train:
-        nyt_train = nyt_frame[nyt_frame['date'].isin(splits['train'])].copy()
-        if set(nyt_train['date']) != set(splits['train']):
-            raise ValueError('NYT CSV is missing configured training dates')
-        train_frames.append(nyt_train)
-    for idx, path in enumerate(args.train_json):
-        train_frames.append(load_synthetic_connections(path, prefix=f'syn{idx}_{path.stem}'))
-    train_frame = pd.concat(train_frames, ignore_index=True)
-
-    val_frame = load_synthetic_connections(args.val_json, prefix=f'val_{args.val_json.stem}') if args.val_json else None
 
     eval_nyt_sets = {}
     if args.eval_nyt_split in ('test', 'both'):
@@ -313,8 +304,64 @@ def main():
     resolved = ('cuda' if torch.cuda.is_available() else 'cpu') if args.device == 'auto' else args.device
     device = torch.device(resolved)
     torch.set_num_threads(args.threads)
-
     args.output_dir.mkdir(parents=True, exist_ok=True)
+
+    local_nltk = ROOT / 'data' / 'nltk_data'
+    if local_nltk.is_dir():
+        import nltk
+        if str(local_nltk) not in nltk.data.path:
+            nltk.data.path.insert(0, str(local_nltk))
+
+    if args.eval_checkpoint:
+        checkpoint = torch.load(args.eval_checkpoint, map_location='cpu', weights_only=True)
+        from sentence_transformers import SentenceTransformer
+        encoder = SentenceTransformer(
+            checkpoint['embedding_model_name'],
+            revision=checkpoint['feature_metadata']['options']['revision'],
+            device=str(device),
+        )
+        nodes, edges, _ = build_graph_features(
+            encoder,
+            checkpoint['embedding_model_name'],
+            cache_dir=args.cache_dir,
+            **checkpoint['feature_metadata']['options'],
+        )
+        seen_eval = set()
+        for puzzles in eval_nyt_sets.values():
+            for puzzle in puzzles:
+                if puzzle.date not in seen_eval:
+                    seen_eval.add(puzzle.date)
+                    nodes.encode(puzzle.words, convert_to_tensor=True)
+                    edges.encode(puzzle.words)
+        encoder.to('cpu')
+        if device.type == 'cuda':
+            torch.cuda.empty_cache()
+        artifacts = candidate_artifacts()
+        model = build_model(checkpoint['model_config'], artifacts[4]['idx'], 0)
+        model.load_state_dict(checkpoint['model_state_dict'])
+        model.eval()
+        for split_name, puzzles in eval_nyt_sets.items():
+            print(f'Evaluating {args.eval_checkpoint} on NYT ({split_name}: {len(puzzles)} puzzles)...', flush=True)
+            nyt_eval = evaluate_puzzles(
+                model, nodes, edges, puzzles, device,
+                beam_width=args.beam_width, max_mistakes=args.max_mistakes, seed=0,
+            )
+            write_json(args.output_dir / f'eval-nyt-{split_name}.json', nyt_eval)
+            print(f'NYT ({split_name}) summary:', json.dumps(nyt_eval['summary'], indent=2), flush=True)
+        return
+
+    train_frames = []
+    if args.include_nyt_train:
+        nyt_train = nyt_frame[nyt_frame['date'].isin(splits['train'])].copy()
+        if set(nyt_train['date']) != set(splits['train']):
+            raise ValueError('NYT CSV is missing configured training dates')
+        train_frames.append(nyt_train)
+    for idx, path in enumerate(args.train_json):
+        train_frames.append(load_synthetic_connections(path, prefix=f'syn{idx}_{path.stem}'))
+    train_frame = pd.concat(train_frames, ignore_index=True)
+
+    val_frame = load_synthetic_connections(args.val_json, prefix=f'val_{args.val_json.stem}') if args.val_json else None
+
     run_meta = {
         'timestamp_utc': datetime.now(timezone.utc).isoformat(),
         'config': str(args.config),
@@ -339,11 +386,6 @@ def main():
         flush=True,
     )
     t0 = perf_counter()
-    local_nltk = ROOT / 'data' / 'nltk_data'
-    if local_nltk.is_dir():
-        import nltk
-        if str(local_nltk) not in nltk.data.path:
-            nltk.data.path.insert(0, str(local_nltk))
     from sentence_transformers import SentenceTransformer
     encoder = SentenceTransformer(
         config['embedding_model_name'],
