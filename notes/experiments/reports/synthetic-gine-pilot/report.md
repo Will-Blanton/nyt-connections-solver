@@ -60,5 +60,5 @@ The graph cross-clique difficulty metric cleanly tracks actual solver difficulty
 
 ## Next Steps
 
-- Test **two-stage transfer** (`full-raw-4k` checkpoint → fine-tune on `1,089` NYT train with lower LR) and/or **50/50 balanced NYT:synthetic mixing** across multiple seeds.
-- Explore richer order-invariant architectures or edge/node features now that 4,000+ zero-leakage synthetic puzzles are available.
+- **Keep real NYT (`1,210` puzzles) strictly as an untouched zero-shot test set** — do not train on NYT puzzles going forward. Use the `4,000`-puzzle synthetic `train` split and `145`-puzzle zero-leakage synthetic `val` split for all model development, architecture selection, and hyperparameter tuning.
+- Branch off `synthetic-gine-eval` to explore stronger **order-invariant architectures** and node/edge representations against the `full-raw-4k` zero-shot baseline (`val`: `37.2%` / `2.124` mean groups; NYT all `1,210`: `22.5%` / `1.523` mean groups).
