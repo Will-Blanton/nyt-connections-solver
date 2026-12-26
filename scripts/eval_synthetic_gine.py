@@ -28,6 +28,7 @@ from nyt_connections_solver.evaluation.feedback import evaluate_feedback_games
 from nyt_connections_solver.evaluation.search import Puzzle
 from nyt_connections_solver.feedback_search import FeedbackSearchHarness
 from nyt_connections_solver.graph_features import build_graph_features
+from nyt_connections_solver.graph_models import RelationalGraphTransformer
 from nyt_connections_solver.harness import SearchHarness
 from nyt_connections_solver.models import ModernSetTransformer, SetTransformer
 from nyt_connections_solver.node_features import MultiModalNodeFeatures
@@ -42,12 +43,16 @@ from nyt_connections_solver.training import (
 )
 
 COLORS = ('purple', 'blue', 'green', 'yellow')
+EDGE_MODEL_CLASSES = {'StandaloneCandidateGINE', 'RelationalGraphTransformer'}
 
 
 def build_experiment_model(model_class: str, model_config: dict, group_idx: torch.Tensor, seed: int):
-    """Instantiate StandaloneCandidateGINE, SetTransformer, or ModernSetTransformer."""
+    """Instantiate StandaloneCandidateGINE, RelationalGraphTransformer, SetTransformer, or ModernSetTransformer."""
     if model_class == 'StandaloneCandidateGINE':
         return build_model(model_config, group_idx, seed)
+    if model_class == 'RelationalGraphTransformer':
+        seed_everything(seed)
+        return RelationalGraphTransformer(group_idx=group_idx, **model_config)
     if model_class == 'SetTransformer':
         seed_everything(seed)
         return SetTransformer(group_idx=group_idx, **model_config)
@@ -330,7 +335,8 @@ def main():
     parser.add_argument('--eval-val-games', action='store_true',
                         help='Also run full feedback-search game eval on --val-json')
     parser.add_argument('--model-class',
-                        choices=('StandaloneCandidateGINE', 'SetTransformer', 'ModernSetTransformer'),
+                        choices=('StandaloneCandidateGINE', 'RelationalGraphTransformer',
+                                 'SetTransformer', 'ModernSetTransformer'),
                         default='StandaloneCandidateGINE')
     parser.add_argument('--attn-width', type=int, default=256)
     parser.add_argument('--attn-layers', type=int, default=2)
@@ -344,6 +350,8 @@ def main():
     parser.add_argument('--dropout', type=float, default=0.1)
     parser.add_argument('--input-dropout', type=float, default=0.0)
     parser.add_argument('--gate-init-bias', type=float, default=0.0)
+    parser.add_argument('--no-external-edges', action='store_true',
+                        help='Candidate-local mode for RelationalGraphTransformer (no external edge summary)')
     parser.add_argument('--lr', type=float)
     parser.add_argument('--weight-decay', type=float)
     parser.add_argument('--warmup-steps', type=int, default=0)
@@ -406,7 +414,7 @@ def main():
     if args.eval_checkpoint:
         checkpoint = torch.load(args.eval_checkpoint, map_location='cpu', weights_only=True)
         ckpt_class = checkpoint['model_class']
-        ckpt_uses_edges = ckpt_class == 'StandaloneCandidateGINE'
+        ckpt_uses_edges = ckpt_class in EDGE_MODEL_CLASSES
         from sentence_transformers import SentenceTransformer
         encoder = SentenceTransformer(
             checkpoint['embedding_model_name'],
@@ -451,7 +459,7 @@ def main():
             print(f'NYT ({split_name}) summary:', json.dumps(nyt_eval['summary'], indent=2), flush=True)
         return
 
-    uses_edges = args.model_class == 'StandaloneCandidateGINE'
+    uses_edges = args.model_class in EDGE_MODEL_CLASSES
     train_frames = []
     if args.include_nyt_train:
         nyt_train = nyt_frame[nyt_frame['date'].isin(splits['train'])].copy()
@@ -466,6 +474,19 @@ def main():
 
     if args.model_class == 'StandaloneCandidateGINE':
         model_config = dict(config['model_config'])
+    elif args.model_class == 'RelationalGraphTransformer':
+        model_config = {
+            'in_dim': config['model_config']['in_dim'],
+            'edge_dim': config['model_config']['edge_dim'],
+            'attn_width': args.attn_width,
+            'attn_layers': args.attn_layers,
+            'subset_layers': args.subset_layers,
+            'attn_heads': args.attn_heads,
+            'lin_width': args.lin_width,
+            'dropout': args.dropout,
+            'input_dropout': args.input_dropout,
+            'use_external_edges': not args.no_external_edges,
+        }
     elif args.model_class == 'SetTransformer':
         model_config = {
             'in_dim': config['model_config']['in_dim'],

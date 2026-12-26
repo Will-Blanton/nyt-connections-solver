@@ -475,3 +475,176 @@ class StandaloneCandidateGINE(GatedGINEResidual):
         if self.train_input_norm:
             self.input_norm.train(mode)
         return self
+
+
+class EdgeBiasedAttentionBlock(nn.Module):
+    """Pre-LN Graphormer-style self-attention with edge-biased logits and edge-conditioned values."""
+
+    def __init__(self, dim: int, heads: int, edge_dim: int, *, ffn_mult: int = 2, dropout: float = 0.1):
+        super().__init__()
+        if dim % heads != 0:
+            raise ValueError("dim must be divisible by heads")
+        self.dim = dim
+        self.heads = heads
+        self.head_dim = dim // heads
+        self.norm1 = nn.LayerNorm(dim)
+        self.qkv = nn.Linear(dim, dim * 3)
+        self.edge_bias = nn.Linear(edge_dim, heads, bias=False)
+        self.edge_val = nn.Linear(edge_dim, dim, bias=False)
+        self.out_proj = nn.Linear(dim, dim)
+        self.attn_drop = nn.Dropout(dropout) if dropout > 0 else nn.Identity()
+        self.norm2 = nn.LayerNorm(dim)
+        hidden = dim * ffn_mult
+        self.ffn = nn.Sequential(
+            nn.Linear(dim, hidden),
+            nn.GELU(),
+            nn.Dropout(dropout) if dropout > 0 else nn.Identity(),
+            nn.Linear(hidden, dim),
+            nn.Dropout(dropout) if dropout > 0 else nn.Identity(),
+        )
+
+    def forward(self, x: torch.Tensor, edges: torch.Tensor) -> torch.Tensor:
+        # x: (B, M, D); edges: (B, M, M, E)
+        B, M, D = x.shape
+        H, Dh = self.heads, self.head_dim
+        h = self.norm1(x)
+        q, k, v = self.qkv(h).chunk(3, dim=-1)
+        q = q.view(B, M, H, Dh).transpose(1, 2)  # (B, H, M, Dh)
+        k = k.view(B, M, H, Dh).transpose(1, 2)
+        v = v.view(B, M, H, Dh).transpose(1, 2)
+
+        logits = torch.matmul(q, k.transpose(-2, -1)) / (Dh ** 0.5)  # (B, H, M, M)
+        diag = torch.eye(M, device=x.device, dtype=torch.bool)
+        eb = self.edge_bias(edges).masked_fill(diag[None, :, :, None], 0.0)  # (B, M, M, H)
+        logits = logits + eb.permute(0, 3, 1, 2)
+        weights = torch.softmax(logits, dim=-1)  # (B, H, M, M)
+
+        # Standard value aggregation + edge-conditioned value messages.
+        node_msg = torch.matmul(weights, v)  # (B, H, M, Dh)
+        ev = self.edge_val(edges).masked_fill(diag[None, :, :, None], 0.0)  # (B, M, M, D)
+        ev = ev.view(B, M, M, H, Dh).permute(0, 3, 1, 2, 4)  # (B, H, M, M, Dh)
+        edge_msg = (weights.unsqueeze(-1) * ev).sum(dim=-2)  # (B, H, M, Dh)
+
+        out = (node_msg + edge_msg).transpose(1, 2).reshape(B, M, D)
+        x = x + self.attn_drop(self.out_proj(out))
+        return x + self.ffn(self.norm2(x))
+
+
+class RelationalGraphTransformer(nn.Module):
+    """Compact board-global + quartet-local Graph Transformer with internal-vs-external edge contrast.
+
+    Designed for strong synthetic-to-real transfer: keeps node width compact (~0.3-0.5M params)
+    and anchors both board/quartet attention and final readout on domain-invariant pairwise edges.
+    """
+
+    def __init__(
+        self,
+        in_dim: int,
+        group_idx: torch.Tensor,
+        *,
+        edge_dim: int = 15,
+        attn_width: int = 96,
+        attn_layers: int = 2,
+        subset_layers: int = 2,
+        attn_heads: int = 4,
+        edge_summary_width: int = 64,
+        lin_width: int = 128,
+        dropout: float = 0.1,
+        input_dropout: float = 0.1,
+        use_external_edges: bool = True,
+    ):
+        super().__init__()
+        self.edge_dim = edge_dim
+        self.attn_width = attn_width
+        self.use_external_edges = use_external_edges
+        self.input_norm = nn.LayerNorm(in_dim)
+        self.input_drop = nn.Dropout(input_dropout) if input_dropout > 0 else nn.Identity()
+        self.proj = nn.Sequential(
+            nn.Linear(in_dim, attn_width),
+            nn.GELU(),
+            nn.LayerNorm(attn_width),
+        )
+        self.full_encoder = nn.ModuleList([
+            EdgeBiasedAttentionBlock(attn_width, attn_heads, edge_dim, dropout=dropout)
+            for _ in range(attn_layers)
+        ])
+        from .models import Grouper
+        self.grouper = Grouper(group_idx)
+        self.subset_encoder = nn.ModuleList([
+            EdgeBiasedAttentionBlock(attn_width, attn_heads, edge_dim, dropout=dropout)
+            for _ in range(subset_layers)
+        ])
+        # Internal (mean, min, weakest_word) = 3 * E; optional external (max, mean, margin) = +3 * E
+        summary_in = edge_dim * (6 if use_external_edges else 3)
+        self.edge_summary_encoder = nn.Sequential(
+            nn.LayerNorm(summary_in),
+            nn.Linear(summary_in, edge_summary_width),
+            nn.GELU(),
+            nn.Dropout(dropout) if dropout > 0 else nn.Identity(),
+            nn.Linear(edge_summary_width, edge_summary_width),
+            nn.GELU(),
+        )
+        readout_in = attn_width * 2 + edge_summary_width
+        self.readout_norm = nn.LayerNorm(readout_in)
+        self.scorer = nn.Sequential(
+            nn.Linear(readout_in, lin_width),
+            nn.GELU(),
+            nn.Dropout(dropout) if dropout > 0 else nn.Identity(),
+            nn.Linear(lin_width, 1),
+        )
+
+    @staticmethod
+    def _internal_external_summary(
+        edge_features: torch.Tensor, idx: torch.Tensor, *, include_external: bool = True
+    ) -> torch.Tensor:
+        """Compute permutation-invariant internal cohesion (and optional external leakage) per channel."""
+        # edge_features: (B, N, N, E); idx: (C, 4)
+        B, N, _, E = edge_features.shape
+        C, G = idx.shape
+        internal = edge_features[:, idx[:, :, None], idx[:, None, :], :]  # (B, C, 4, 4, E)
+        diag = torch.eye(G, device=edge_features.device, dtype=torch.bool)
+        off_zero = internal.masked_fill(diag[None, None, :, :, None], 0.0)
+        off_inf = internal.masked_fill(diag[None, None, :, :, None], float("inf"))
+
+        int_mean = off_zero.sum(dim=(-3, -2)) / (G * (G - 1))            # (B, C, E)
+        int_min = off_inf.amin(dim=(-3, -2))                             # (B, C, E)
+        int_weakest = (off_zero.sum(dim=-2) / (G - 1)).amin(dim=-2)      # (B, C, E)
+        if not include_external:
+            return torch.cat([int_mean, int_min, int_weakest], dim=-1)
+
+        # Mask of nodes inside each quartet: (C, N)
+        in_quartet = torch.zeros(C, N, device=edge_features.device, dtype=torch.bool)
+        in_quartet.scatter_(1, idx, True)
+        # Rows of edge_features for the 4 words in each quartet: (B, C, 4, N, E)
+        rows = edge_features[:, idx, :, :]
+        ext_mask = ~in_quartet[None, :, None, :, None]                   # (1, C, 1, N, 1)
+        ext_count = max(1, N - G)
+        ext_mean = rows.masked_fill(~ext_mask, 0.0).sum(dim=(-3, -2)) / (G * ext_count)
+        ext_max = rows.masked_fill(~ext_mask, -float("inf")).amax(dim=(-3, -2))
+        margin = int_mean - ext_max
+        return torch.cat([int_mean, int_min, int_weakest, ext_max, ext_mean, margin], dim=-1)
+
+    def forward(self, x: torch.Tensor, group_idx: torch.Tensor | None = None, edge_features: torch.Tensor | None = None):
+        B, N, _ = x.shape
+        if edge_features is None or edge_features.shape != (B, N, N, self.edge_dim):
+            raise ValueError("Expected complete pairwise edge_features (B, N, N, edge_dim)")
+        board = self.proj(self.input_drop(self.input_norm(x)))
+        for block in self.full_encoder:
+            board = block(board, edge_features)
+
+        idx = self.grouper.idx if group_idx is None else group_idx.to(x.device)
+        quartets = self.grouper(board, group_idx=idx)  # (B, C, 4, D)
+        q_edges = edge_features[:, idx[:, :, None], idx[:, None, :], :]  # (B, C, 4, 4, E)
+
+        B, C, G, D = quartets.shape
+        h = quartets.reshape(B * C, G, D)
+        qe = q_edges.reshape(B * C, G, G, self.edge_dim)
+        for block in self.subset_encoder:
+            h = block(h, qe)
+        h = h.reshape(B, C, G, D)
+
+        rel_summary = self.edge_summary_encoder(
+            self._internal_external_summary(edge_features, idx, include_external=self.use_external_edges)
+        )
+        pooled = torch.cat([h.mean(dim=2), h.amax(dim=2), rel_summary], dim=-1)
+        return self.scorer(self.readout_norm(pooled))  # (B, C, 1)
