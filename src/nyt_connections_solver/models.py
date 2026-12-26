@@ -401,8 +401,71 @@ class PreLNTransformerBlock(nn.Module):
         return x + self.ffn(self.norm2(x))
 
 
+class CharCNNEncoder(nn.Module):
+    """Lightweight multi-scale 1D Char-CNN + boundary chars + letter histogram + structural flags."""
+
+    def __init__(
+        self,
+        *,
+        vocab_size: int = 41,
+        char_emb_dim: int = 32,
+        conv_channels: int = 32,
+        hist_dim: int = 26,
+        struct_dim: int = 13,
+        out_dim: int = 64,
+        dropout: float = 0.1,
+    ):
+        super().__init__()
+        self.emb = nn.Embedding(vocab_size, char_emb_dim, padding_idx=0)
+        self.convs = nn.ModuleList([
+            nn.Conv1d(char_emb_dim, conv_channels, kernel_size=k, padding=k // 2)
+            for k in (2, 3, 4)
+        ])
+        raw_dim = conv_channels * 3 * 2 + char_emb_dim * 2 + hist_dim + struct_dim
+        self.proj = nn.Sequential(
+            nn.Linear(raw_dim, out_dim),
+            nn.GELU(),
+            nn.Dropout(dropout) if dropout > 0 else nn.Identity(),
+            nn.LayerNorm(out_dim),
+        )
+
+    def forward(self, char_ids: torch.Tensor, hist: torch.Tensor, struct: torch.Tensor) -> torch.Tensor:
+        # char_ids: (B, N, L) long; hist: (B, N, 26); struct: (B, N, 13)
+        B, N, L = char_ids.shape
+        ids = char_ids.reshape(B * N, L).clamp(0, self.emb.num_embeddings - 1)
+        mask = (ids != 0)  # (BN, L)
+        lengths = mask.sum(dim=1).clamp(min=1)  # (BN,)
+        e = self.emb(ids)  # (BN, L, E)
+        e_t = e.transpose(1, 2)  # (BN, E, L)
+
+        pooled = []
+        mask_f = mask.unsqueeze(1).to(e.dtype)  # (BN, 1, L)
+        for conv in self.convs:
+            c = torch.nn.functional.gelu(conv(e_t)[..., :L]) * mask_f  # (BN, C, L)
+            c_mean = c.sum(dim=2) / lengths.unsqueeze(1).to(e.dtype)
+            c_max = c.masked_fill(~mask.unsqueeze(1), -1e4).amax(dim=2)
+            c_max = torch.where(mask.any(dim=1, keepdim=True), c_max, torch.zeros_like(c_max))
+            pooled.extend([c_mean, c_max])
+
+        first_e = e[:, 0, :]
+        last_idx = (lengths - 1).clamp(min=0)
+        last_e = e[torch.arange(B * N, device=e.device), last_idx, :]
+        feats = torch.cat(
+            pooled + [first_e, last_e, hist.reshape(B * N, -1), struct.reshape(B * N, -1)],
+            dim=-1,
+        )
+        return self.proj(feats).view(B, N, -1)
+
+
 class ModernSetTransformer(nn.Module):
-    """Order-invariant SetTransformer with Pre-LN blocks, coherence pooling, and board contrast."""
+    """Order-invariant SetTransformer with Pre-LN blocks, coherence pooling, and optional multimodal fusion.
+
+    fusion_mode:
+      - 'none':         single-modality semantic vector of size in_dim
+      - 'concat':       Option A — early concat of LN(sem) + Char-CNN + Phonetic
+      - 'gated':        Option B — semantic backbone + zero/low-init gated char/phonetic residuals
+      - 'split_lenses': Option C — Option B + dedicated per-modality pairwise coherence lenses
+    """
 
     def __init__(
         self,
@@ -415,19 +478,70 @@ class ModernSetTransformer(nn.Module):
         attn_heads: int = 8,
         lin_width: int = 256,
         dropout: float = 0.1,
+        input_dropout: float = 0.0,
         pair_heads: int = 8,
+        fusion_mode: str = "none",
+        gate_init_bias: float = 0.0,
+        sem_dim: int = 1024,
+        phon_dim: int = 128,
+        max_chars: int = 24,
+        char_out_dim: int = 64,
+        phon_out_dim: int = 64,
+        modality_pair_heads: int = 4,
     ):
         super().__init__()
+        if fusion_mode not in {"none", "concat", "gated", "split_lenses"}:
+            raise ValueError(f"Unsupported fusion_mode: {fusion_mode}")
         if attn_width % pair_heads != 0:
             raise ValueError("attn_width must be divisible by pair_heads")
+        if fusion_mode == "split_lenses":
+            if char_out_dim % modality_pair_heads != 0 or phon_out_dim % modality_pair_heads != 0:
+                raise ValueError("char_out_dim and phon_out_dim must be divisible by modality_pair_heads")
+
         self.attn_width = attn_width
         self.pair_heads = pair_heads
-        self.input_norm = nn.LayerNorm(in_dim)
-        self.proj = nn.Sequential(
-            nn.Linear(in_dim, attn_width),
-            nn.GELU(),
-            nn.LayerNorm(attn_width),
-        )
+        self.fusion_mode = fusion_mode
+        self.sem_dim = sem_dim
+        self.phon_dim = phon_dim
+        self.max_chars = max_chars
+        self.modality_pair_heads = modality_pair_heads
+
+        self.input_drop = nn.Dropout(input_dropout) if input_dropout > 0 else nn.Identity()
+
+        if fusion_mode == "none":
+            self.input_norm = nn.LayerNorm(in_dim)
+            self.proj = nn.Sequential(
+                nn.Linear(in_dim, attn_width),
+                nn.GELU(),
+                nn.LayerNorm(attn_width),
+            )
+        else:
+            self.sem_norm = nn.LayerNorm(sem_dim)
+            self.char_encoder = CharCNNEncoder(out_dim=char_out_dim, dropout=dropout)
+            self.phon_encoder = nn.Sequential(
+                nn.Linear(phon_dim + 1, phon_out_dim),
+                nn.GELU(),
+                nn.Dropout(dropout) if dropout > 0 else nn.Identity(),
+                nn.LayerNorm(phon_out_dim),
+            )
+            if fusion_mode == "concat":
+                sem_sub = max(64, attn_width - char_out_dim - phon_out_dim)
+                self.sem_proj = nn.Sequential(nn.Linear(sem_dim, sem_sub), nn.GELU(), nn.LayerNorm(sem_sub))
+                self.fuse_proj = nn.Sequential(
+                    nn.Linear(sem_sub + char_out_dim + phon_out_dim, attn_width),
+                    nn.GELU(),
+                    nn.LayerNorm(attn_width),
+                )
+            else:
+                self.sem_proj = nn.Sequential(nn.Linear(sem_dim, attn_width), nn.GELU(), nn.LayerNorm(attn_width))
+                self.char_to_d = nn.Linear(char_out_dim, attn_width)
+                self.phon_to_d = nn.Linear(phon_out_dim, attn_width)
+                self.char_gate = nn.Linear(attn_width + char_out_dim, attn_width)
+                self.phon_gate = nn.Linear(attn_width + phon_out_dim, attn_width)
+                nn.init.constant_(self.char_gate.bias, gate_init_bias)
+                nn.init.constant_(self.phon_gate.bias, gate_init_bias)
+                self.fuse_norm = nn.LayerNorm(attn_width)
+
         self.full_encoder = nn.ModuleList([
             PreLNTransformerBlock(attn_width, attn_heads, dropout=dropout)
             for _ in range(attn_layers)
@@ -440,7 +554,13 @@ class ModernSetTransformer(nn.Module):
         self.raw_pair_proj = nn.Linear(attn_width, attn_width, bias=False)
         self.ctx_pair_proj = nn.Linear(attn_width, attn_width, bias=False)
 
-        readout_in = attn_width * 4 + pair_heads * 6
+        extra_pair_dim = 0
+        if fusion_mode == "split_lenses":
+            self.char_pair_proj = nn.Linear(char_out_dim, char_out_dim, bias=False)
+            self.phon_pair_proj = nn.Linear(phon_out_dim, phon_out_dim, bias=False)
+            extra_pair_dim = modality_pair_heads * 6  # 3 stats * H for char + 3 stats * H for phon
+
+        readout_in = attn_width * 4 + pair_heads * 6 + extra_pair_dim
         self.readout_norm = nn.LayerNorm(readout_in)
         self.scorer = nn.Sequential(
             nn.Linear(readout_in, lin_width),
@@ -449,14 +569,12 @@ class ModernSetTransformer(nn.Module):
             nn.Linear(lin_width, SCORER_OUTPUT_DIM),
         )
 
-    def _pairwise_coherence(self, quartets: torch.Tensor, proj: nn.Linear) -> torch.Tensor:
+    @staticmethod
+    def _pairwise_coherence(quartets: torch.Tensor, proj: nn.Linear, num_heads: int) -> torch.Tensor:
         """Compute permutation-invariant (mean, min, weakest-word-mean) cosine stats per subspace."""
-        # quartets: (B, C, 4, D)
         B, C, G, D = quartets.shape
-        H = self.pair_heads
-        z = proj(quartets).view(B, C, G, H, D // H)
+        z = proj(quartets).view(B, C, G, num_heads, D // num_heads)
         z = nn.functional.normalize(z, dim=-1, eps=1e-6)
-        # sim: (B, C, H, 4, 4)
         sim = torch.einsum("bcghd,bckhd->bchgk", z, z)
         diag = torch.eye(G, device=sim.device, dtype=torch.bool)
         off_zero = sim.masked_fill(diag[None, None, None], 0.0)
@@ -466,15 +584,43 @@ class ModernSetTransformer(nn.Module):
         weakest_word = (off_zero.sum(dim=-1) / (G - 1)).amin(dim=-1)
         return torch.cat([pair_mean, pair_min, weakest_word], dim=-1)  # (B, C, 3 * H)
 
+    def _encode_modalities(self, x: torch.Tensor):
+        if self.fusion_mode == "none":
+            raw = self.proj(self.input_drop(self.input_norm(x)))
+            return raw, None, None, None
+
+        p0 = self.sem_dim
+        p1 = p0 + self.phon_dim + 1
+        p2 = p1 + self.max_chars
+        p3 = p2 + 26
+        x_sem = x[..., :p0]
+        x_phon = x[..., p0:p1]
+        char_ids = x[..., p1:p2].round().long()
+        char_hist = x[..., p2:p3]
+        char_struct = x[..., p3:]
+
+        sem = self.sem_proj(self.input_drop(self.sem_norm(x_sem)))
+        char = self.char_encoder(char_ids, char_hist, char_struct)
+        phon = self.phon_encoder(x_phon)
+
+        if self.fusion_mode == "concat":
+            raw = self.fuse_proj(torch.cat([sem, char, phon], dim=-1))
+            return raw, sem, char, phon
+
+        g_c = torch.sigmoid(self.char_gate(torch.cat([sem, char], dim=-1)))
+        g_p = torch.sigmoid(self.phon_gate(torch.cat([sem, phon], dim=-1)))
+        raw = self.fuse_norm(sem + g_c * self.char_to_d(char) + g_p * self.phon_to_d(phon))
+        return raw, sem, char, phon
+
     def forward(self, x: torch.Tensor, group_idx: torch.Tensor | None = None) -> torch.Tensor:
         B, N, _ = x.shape
-        raw = self.proj(self.input_norm(x))  # (B, N, D)
+        raw, sem, char, phon = self._encode_modalities(x)  # (B, N, D)
         board = raw
         for block in self.full_encoder:
             board = block(board)
 
         idx = self.grouper.idx if group_idx is None else group_idx.to(x.device)
-        raw_q = self.grouper(raw, group_idx=idx)      # (B, C, 4, D)
+        raw_q = self.grouper(sem if self.fusion_mode == "split_lenses" else raw, group_idx=idx)
         board_q = self.grouper(board, group_idx=idx)  # (B, C, 4, D)
 
         # O(1) mean of the remaining (N - 4) board words for each quartet.
@@ -492,8 +638,19 @@ class ModernSetTransformer(nn.Module):
         h_max = h.amax(dim=2)
         contrast = h_mean - rest_mean
 
-        raw_stats = self._pairwise_coherence(raw_q, self.raw_pair_proj)
-        ctx_stats = self._pairwise_coherence(h, self.ctx_pair_proj)
+        parts = [
+            h_mean,
+            h_std,
+            h_max,
+            contrast,
+            self._pairwise_coherence(raw_q, self.raw_pair_proj, self.pair_heads),
+            self._pairwise_coherence(h, self.ctx_pair_proj, self.pair_heads),
+        ]
+        if self.fusion_mode == "split_lenses":
+            char_q = self.grouper(char, group_idx=idx)
+            phon_q = self.grouper(phon, group_idx=idx)
+            parts.append(self._pairwise_coherence(char_q, self.char_pair_proj, self.modality_pair_heads))
+            parts.append(self._pairwise_coherence(phon_q, self.phon_pair_proj, self.modality_pair_heads))
 
-        features = torch.cat([h_mean, h_std, h_max, contrast, raw_stats, ctx_stats], dim=-1)
+        features = torch.cat(parts, dim=-1)
         return self.scorer(self.readout_norm(features))  # (B, C, 1)

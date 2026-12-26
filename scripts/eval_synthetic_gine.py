@@ -30,6 +30,7 @@ from nyt_connections_solver.feedback_search import FeedbackSearchHarness
 from nyt_connections_solver.graph_features import build_graph_features
 from nyt_connections_solver.harness import SearchHarness
 from nyt_connections_solver.models import ModernSetTransformer, SetTransformer
+from nyt_connections_solver.node_features import MultiModalNodeFeatures
 from nyt_connections_solver.training import (
     build_model,
     candidate_artifacts,
@@ -336,9 +337,13 @@ def main():
     parser.add_argument('--subset-layers', type=int, default=1)
     parser.add_argument('--attn-heads', type=int, default=8)
     parser.add_argument('--pair-heads', type=int, default=8)
+    parser.add_argument('--fusion-mode', choices=('none', 'concat', 'gated', 'split_lenses'),
+                        default='none', help='Multimodal node fusion for ModernSetTransformer')
     parser.add_argument('--lin-layers', type=int, default=2)
     parser.add_argument('--lin-width', type=int, default=256)
     parser.add_argument('--dropout', type=float, default=0.1)
+    parser.add_argument('--input-dropout', type=float, default=0.0)
+    parser.add_argument('--gate-init-bias', type=float, default=0.0)
     parser.add_argument('--lr', type=float)
     parser.add_argument('--weight-decay', type=float)
     parser.add_argument('--warmup-steps', type=int, default=0)
@@ -414,6 +419,12 @@ def main():
             cache_dir=args.cache_dir,
             **checkpoint['feature_metadata']['options'],
         )
+        if checkpoint['feature_metadata'].get('nodes', {}).get('type') == 'multimodal_nodes':
+            nodes = MultiModalNodeFeatures(
+                nodes.embeddings,
+                phon_dim=checkpoint['feature_metadata']['nodes']['phon_dim'],
+                max_chars=checkpoint['feature_metadata']['nodes']['max_chars'],
+            )
         active_edges = edges if ckpt_uses_edges else None
         seen_eval = set()
         for puzzles in eval_nyt_sets.values():
@@ -474,7 +485,10 @@ def main():
             'attn_heads': args.attn_heads,
             'lin_width': args.lin_width,
             'dropout': args.dropout,
+            'input_dropout': args.input_dropout,
             'pair_heads': args.pair_heads,
+            'fusion_mode': args.fusion_mode,
+            'gate_init_bias': args.gate_init_bias,
         }
 
     run_meta = {
@@ -519,6 +533,13 @@ def main():
         cache_dir=args.cache_dir,
         **config['feature_options'],
     )
+    if args.model_class == 'ModernSetTransformer' and args.fusion_mode != 'none':
+        nodes = MultiModalNodeFeatures(nodes.embeddings)
+        model_config['in_dim'] = nodes.dim
+        model_config['sem_dim'] = nodes.sem_dim
+        model_config['phon_dim'] = nodes.phon_dim
+        model_config['max_chars'] = nodes.max_chars
+        metadata = {**metadata, 'nodes': nodes.cache_identity}
     if uses_edges and (
         metadata != config['feature_metadata']
         or list(edges.feature_names) != config['edge_feature_names']
