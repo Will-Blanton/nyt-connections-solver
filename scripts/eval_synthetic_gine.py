@@ -68,8 +68,15 @@ def build_experiment_model(model_class: str, model_config: dict, group_idx: torc
     raise ValueError(f'Unsupported model_class: {model_class}')
 
 
-def forward_model(model, x, group_idx, edge_features=None, *, uses_edges: bool):
+def forward_model(model, x, group_idx, edge_features=None, *, uses_edges: bool, candidate_edge_features=None):
     if uses_edges:
+        if candidate_edge_features is not None:
+            return model(
+                x,
+                group_idx=group_idx,
+                edge_features=edge_features,
+                candidate_edge_features=candidate_edge_features,
+            )
         return model(x, group_idx=group_idx, edge_features=edge_features)
     return model(x, group_idx=group_idx)
 
@@ -237,6 +244,12 @@ def prewarm_embeddings(
                         strings.add(p)
                     if s in lexicon.words:
                         strings.add(s)
+        for provider in edges.providers:
+            if hasattr(provider, 'pronunciations'):
+                for w in words:
+                    strings.update(provider.pronunciations.alternatives(w))
+            if callable(getattr(provider, 'vocabulary', None)):
+                strings.update(provider.vocabulary(words))
 
     ordered = sorted(strings)
     missing = [w for w in ordered if emb_store.cache.get(emb_store.identity, [w]) is None]
@@ -322,8 +335,15 @@ def evaluate_state_loss(
         for batch in loaders[size]:
             x = batch['x'].to(device)
             edges = batch['edge_features'].to(device) if uses_edges else None
+            cand_edges = (
+                batch['candidate_edge_features'].to(device)
+                if (uses_edges and 'candidate_edge_features' in batch)
+                else None
+            )
             with torch.amp.autocast(device.type, dtype=torch.bfloat16, enabled=amp_enabled):
-                scores = forward_model(model, x, idx, edges, uses_edges=uses_edges)
+                scores = forward_model(
+                    model, x, idx, edges, uses_edges=uses_edges, candidate_edge_features=cand_edges
+                )
                 loss = probability_mass_with_floor(scores, y, weight=floor_weight, beta=floor_beta)
             bsz = x.shape[0]
             total_loss += loss.item() * bsz
@@ -398,8 +418,16 @@ def train_with_val_selection(
                 batch = next(iterators[size])
             x = batch['x'].to(device)
             edges = batch['edge_features'].to(device) if uses_edges else None
+            cand_edges = (
+                batch['candidate_edge_features'].to(device)
+                if (uses_edges and 'candidate_edge_features' in batch)
+                else None
+            )
             with torch.amp.autocast(device.type, dtype=torch.bfloat16, enabled=amp_enabled):
-                scores = forward_model(model, x, labels[size]['idx'], edges, uses_edges=uses_edges)
+                scores = forward_model(
+                    model, x, labels[size]['idx'], edges,
+                    uses_edges=uses_edges, candidate_edge_features=cand_edges,
+                )
                 loss = probability_mass_with_floor(
                     scores, labels[size]['y'], weight=floor_weight, beta=floor_beta
                 )
@@ -555,6 +583,16 @@ def main():
     parser.add_argument('--gate-init-bias', type=float, default=0.0)
     parser.add_argument('--no-external-edges', action='store_true',
                         help='Candidate-local mode for RelationalGraphTransformer (no external edge summary)')
+    parser.add_argument('--include-phonetics', action='store_true',
+                        help='Add 6 CMUdict pronunciation/rhyme/homophone-semantic edge channels')
+    parser.add_argument('--include-letter-edits', action='store_true',
+                        help='Add 20 one-letter substitution/deletion semantic & specificity channels')
+    parser.add_argument('--include-concept-witnesses', action='store_true',
+                        help='Add SharedWordNetConcept pairwise + exact 4-word candidate witness channel')
+    parser.add_argument('--include-edit-targets', action='store_true',
+                        help='Add 10 SharedLetterEditTargets pairwise + exact 4-word candidate witness channels')
+    parser.add_argument('--edge-summary-width', type=int, default=0,
+                        help='Optional direct candidate edge-summary MLP width for StandaloneCandidateGINE')
     parser.add_argument('--lr', type=float)
     parser.add_argument('--weight-decay', type=float)
     parser.add_argument('--warmup-steps', type=int, default=0)
@@ -674,6 +712,8 @@ def main():
                     nodes.encode(puzzle.words, convert_to_tensor=True)
                     if active_edges is not None:
                         active_edges.encode(puzzle.words)
+                        if active_edges.candidate_feature_channels:
+                            active_edges.encode_candidates(puzzle.words)
         encoder.to('cpu')
         if device.type == 'cuda':
             torch.cuda.empty_cache()
@@ -770,7 +810,14 @@ def main():
                 emb_rev = ref_path.read_text(encoding='utf-8').strip() or None
     else:
         emb_rev = args.embedding_revision or config['feature_options']['revision']
-    feature_options = {**config['feature_options'], 'revision': emb_rev}
+    feature_options = {
+        **config['feature_options'],
+        'revision': emb_rev,
+        'include_phonetics': args.include_phonetics,
+        'include_letter_edits': args.include_letter_edits,
+        'include_concept_witnesses': args.include_concept_witnesses,
+        'include_edit_targets': args.include_edit_targets,
+    }
 
     print(
         f"Preparing features ({args.model_class}, uses_edges={uses_edges}, emb={emb_name}): "
@@ -805,11 +852,34 @@ def main():
         metadata = {**metadata, 'nodes': nodes.cache_identity}
     else:
         model_config['in_dim'] = nodes.dim
+    extra_edges_enabled = any((
+        args.include_phonetics,
+        args.include_letter_edits,
+        args.include_concept_witnesses,
+        args.include_edit_targets,
+    ))
     if uses_edges:
         model_config['edge_dim'] = edges.dim
-        if list(edges.feature_names) != config['edge_feature_names']:
+        if edges.candidate_feature_channels:
+            if args.model_class != 'StandaloneCandidateGINE':
+                raise ValueError('Candidate witness channels currently require StandaloneCandidateGINE')
+            model_config.update(edges.model_options)
+        if args.edge_summary_width > 0:
+            if args.model_class != 'StandaloneCandidateGINE':
+                raise ValueError('--edge-summary-width currently requires StandaloneCandidateGINE')
+            model_config['edge_summary_width'] = args.edge_summary_width
+        base_names = config['edge_feature_names']
+        actual_names = list(edges.feature_names)
+        if not extra_edges_enabled and actual_names != base_names:
             raise ValueError('Edge feature definitions differ from config/gine-baseline.json')
-    if uses_edges and emb_name == config['embedding_model_name'] and metadata != config['feature_metadata']:
+        if extra_edges_enabled and actual_names[:len(base_names)] != base_names:
+            raise ValueError('Leading core edge channels must match config/gine-baseline.json')
+    if (
+        uses_edges
+        and not extra_edges_enabled
+        and emb_name == config['embedding_model_name']
+        and metadata != config['feature_metadata']
+    ):
         raise ValueError('Feature definitions/resources differ from config/gine-baseline.json')
     active_edges = edges if uses_edges else None
 
@@ -822,6 +892,13 @@ def main():
         'model_class': args.model_class,
         'model_config': model_config,
         'uses_edges': uses_edges,
+        'include_phonetics': args.include_phonetics,
+        'include_letter_edits': args.include_letter_edits,
+        'include_concept_witnesses': args.include_concept_witnesses,
+        'include_edit_targets': args.include_edit_targets,
+        'edge_dim': model_config.get('edge_dim'),
+        'candidate_edge_channels': model_config.get('candidate_edge_channels', []),
+        'edge_summary_width': args.edge_summary_width,
         'train_json': [str(p) for p in args.train_json],
         'max_train_puzzles': args.max_train_puzzles,
         'subsample_seed': args.subsample_seed if args.max_train_puzzles is not None else None,
@@ -876,6 +953,8 @@ def main():
                 nodes.encode(puzzle.words, convert_to_tensor=True)
                 if active_edges is not None:
                     active_edges.encode(puzzle.words)
+                    if active_edges.candidate_feature_channels:
+                        active_edges.encode_candidates(puzzle.words)
     print(f'Features prepared/cached in {perf_counter() - t0:.1f}s', flush=True)
 
     encoder.to('cpu')
@@ -920,8 +999,8 @@ def main():
             cosine_lr=args.cosine_lr,
         )
     else:
-        if not uses_edges or args.grad_accum != 1 or args.amp:
-            raise ValueError('Fixed training without --val-json currently requires StandaloneCandidateGINE with grad_accum=1')
+        if not uses_edges or args.grad_accum != 1 or args.amp or (active_edges is not None and active_edges.candidate_feature_channels):
+            raise ValueError('Fixed training without --val-json currently requires StandaloneCandidateGINE with grad_accum=1 and no candidate witness channels')
         model, train_summary = train_fixed(
             model,
             train_loaders,

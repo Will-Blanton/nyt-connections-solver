@@ -17,6 +17,9 @@
 3. **Synthetic data scaling with `Qwen3-Embedding-4B` saturates by `2,000–4,000` puzzles:**
    - Moving from `500 → 1,000 → 2,000` stratified nested synthetic puzzles drove `val_loss` from `2.3905 → 2.2237 → 2.1462` and zero-shot NYT `test` from `21.5% (1.471g) → 28.9% (1.736g) → 30.6% (1.752g)`.
    - From `2,000 → 3,000 → 4,000`, `val_loss` flattened (`2.1462 → 2.0911 → 2.1005`), the train–val gap closed to `0.08`, and NYT `test` plateaued (`1.752g → 1.719g → 1.736g`; `27.3–30.6%`, within `±4.2 pt` binomial SE on `n=121`). Generating >4k more puzzles from the *current* graph/15-edge setup has sharply diminishing returns.
+4. **Adding domain-invariant exact 4-word candidate witnesses delivered a second major zero-shot jump (`30.6% → 33.9%`):**
+   - **`StandaloneCandidateGINE` + `Qwen3-Embedding-4B` + `witnesses-26e` (`SharedWordNetConcept` + `SharedLetterEditTargets`):** `val_loss` fell **`2.1005 → 1.8794`**, Synthetic `val` jumped **`47.6% → 53.1%` (`77/145`, `hard` `20.6% → 35.3%`)**, and zero-shot NYT `test` rose to **`33.9%` (`41/121`)**, **`1.909` mean groups (`+0.173g`)**, **`47.9%` 1st-guess (`+9.9 pts`)**, beating the in-domain NYT-trained `0.6B` baseline by **`+11.6 pts`** without training on a single NYT puzzle.
+   - **`all-52e-sum16`** (`+phonetics`, `+letter_edits`, `+witnesses`, `+edge_summary_width=16`) tied `33.9%` (`41/121`) with `1.884g`, `47.1%` 1st-guess, lowest `one_away=191`, and **`W/L = +12 / -8`** vs. `15e-control`.
 
 ---
 
@@ -144,14 +147,76 @@ All models below were trained strictly on `4,000` `full-v1` synthetic puzzles an
 
 ---
 
+## 4. Domain-Invariant Edge & Quartet-Witness Ablation (`StandaloneCandidateGINE` + `Qwen3-Embedding-4B`: `15e → 52e`)
+
+All 5 arms match `gine-qwen4b-15e` identically (`4,000` `full-v1` synthetic train, `145` zero-leakage `pilot-v1` synthetic `val`, `121` zero-shot NYT `test`, `seed=10`, `batch_size=16`, `updates=6000`, `eval_every=300`, `0` NYT seen). Optional providers added:
+- **`+phonetics` (`+6`):** CMUdict homophones, phoneme edit similarity, shared rhyme, homophone-alternative semantic cosine, prefix/suffix phonetic similarity (`3,956` new homophone alternatives embedded on `4B`).
+- **`+letter_edits` (`+20`):** One-letter substitution & deletion semantic similarity + reading specificity across 5 alignments (`5,796` new 1-edit vocabulary words embedded on `4B`).
+- **`+witnesses` (`+11`, exact 4-word candidate overrides):** `SharedWordNetConcept` (`+1`, WordNet ancestor specificity shared by all 4 words) + `SharedLetterEditTargets` (`+10`, exact common `(position, target)` witness across all 4 words; exact frequent-witness prefilter added to `edit_targets.py`).
+- **`+sum16` (`--edge-summary-width 16`):** Direct quartet `(mean, min, weakest_word)` edge-summary MLP concatenated into the readout.
+
+### 6-Arm Comparison
+
+| Arm | Edges (`cand`, `sum`) | Best Update | Best `val_loss` | Gap (`val - tr`) | Syn `val` (`145`) | Syn Groups | Syn 1st | NYT `test` (`121`) | NYT Groups | NYT 1st | NYT Y / G / B / P | `W / L` vs `15e` | `1-away` |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---:|
+| **`15e-control`** | `15` (`0`, `0`) | 2700 | 2.1005 | +0.078 | 47.6% (`69`) | 2.400 | 49.7% | 30.6% (`37`) | 1.736 | 38.0% | 57.9 / 43.8 / 38.8 / 33.1 | — | 211 |
+| **`phonetics-21e`** | `21` (`0`, `0`) | 3300 | 2.0162 | +0.077 | 49.0% (`71`) | 2.476 | 55.2% | 28.1% (`34`) | 1.661 | 35.5% | 59.5 / 43.0 / 33.1 / 30.6 | `+7 / -10` | 216 |
+| **`letter-edits-35e`** | `35` (`0`, `0`) | 5100 | 2.0669 | +0.129 | 44.1% (`64`) | 2.324 | 53.1% | 31.4% (`38`) | 1.785 | 36.4% | 59.5 / 45.5 / 39.7 / 33.9 | `+6 / -5` | 200 |
+| **`witnesses-26e`** | **`26` (`11`, `0`)** | 4500 | 1.8794 | +0.118 | **53.1% (`77`)** | 2.600 | 56.6% | **33.9% (`41`)** | **1.909** | **47.9%** | 62.0 / **49.6** / **42.1** / **37.2** | `+10 / -6` | 202 |
+| **`all-52e`** | `52` (`11`, `0`) | 2100 | **1.8153** | **+0.071** | 51.7% (`75`) | **2.614** | **61.4%** | 31.4% (`38`) | 1.769 | 43.8% | **63.6** / 44.6 / 34.7 / 33.9 | `+7 / -6` | 210 |
+| **`all-52e-sum16`** | `52` (`11`, `16`) | 4800 | 1.8155 | +0.095 | 49.0% (`71`) | 2.517 | 60.7% | **33.9% (`41`)** | 1.884 | 47.1% | **63.6** / 47.9 / 39.7 / **37.2** | **`+12 / -8`** | **191** |
+
+### Synthetic `val` (`145`) Difficulty Band Breakdown
+
+| Arm | `low` (`n=40`) | `medium` (`n=51`) | `hard` (`n=34`) | `very_hard` (`n=20`) |
+|---|---:|---:|---:|---:|
+| **`15e-control`** | **72.5%** (`29`, `3.20g`) | 56.9% (`29`, `2.69g`) | 20.6% (`7`, `1.47g`) | 20.0% (`4`, `1.65g`) |
+| **`phonetics-21e`** | 67.5% (`27`, `3.02g`) | 56.9% (`29`, `2.71g`) | 26.5% (`9`, `1.71g`) | 30.0% (`6`, `2.10g`) |
+| **`letter-edits-35e`** | 65.0% (`26`, `3.02g`) | 52.9% (`27`, `2.57g`) | 11.8% (`4`, `1.26g`) | **35.0%** (`7`, `2.10g`) |
+| **`witnesses-26e`** | 67.5% (`27`, `3.05g`) | 62.7% (`32`, `2.90g`) | **35.3%** (`12`, `1.97g`) | 30.0% (`6`, `2.00g`) |
+| **`all-52e`** | 70.0% (`28`, `3.02g`) | 62.7% (`32`, `2.96g`) | 29.4% (`10`, **`2.03g`**) | 25.0% (`5`, `1.90g`) |
+| **`all-52e-sum16`** | 60.0% (`24`, `2.80g`) | **66.7%** (`34`, **`3.06g`**) | 23.5% (`8`, `1.71g`) | 25.0% (`5`, `1.95g`) |
+
+### Per-Relation Synthetic `val` Solve Rates (`n >= 8`)
+
+| Tier | Relation Type | N | `15e` | `phon-21e` | `ledit-35e` | `wit-26e` | `all-52e` | `all-52e-s16` |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| blue | `entity_class` | 85 | 65.9% | 64.7% | 63.5% | 71.8% | **74.1%** | 68.2% |
+| blue | `performed_by` | 33 | 30.3% | 33.3% | 36.4% | 39.4% | **42.4%** | 39.4% |
+| blue | `instance_hyponym` | 15 | 93.3% | 93.3% | 86.7% | **100.0%** | **100.0%** | **100.0%** |
+| green | `category` | 89 | 62.9% | 62.9% | 60.7% | 65.2% | **66.3%** | 64.0% |
+| green | `semantic_frame` | 34 | 70.6% | 70.6% | 64.7% | **73.5%** | 61.8% | 58.8% |
+| purple | `phrase_left_context` | 21 | 33.3% | 28.6% | 28.6% | **47.6%** | 28.6% | 23.8% |
+| purple | `phrase_right_context` | 19 | 68.4% | **73.7%** | 57.9% | 63.2% | 63.2% | 68.4% |
+| purple | `rhyme` | 15 | 46.7% | **100.0%** | 53.3% | 66.7% | **100.0%** | **100.0%** |
+| purple | `initial_swap_to_set` | 15 | 40.0% | 40.0% | **53.3%** | 40.0% | 40.0% | **53.3%** |
+| purple | `polysemy` | 12 | 66.7% | 58.3% | 66.7% | **75.0%** | 66.7% | 66.7% |
+| purple | `suffix_of_set` | 10 | 40.0% | 40.0% | 40.0% | **50.0%** | **50.0%** | 40.0% |
+| purple | `letter_add_to_set` | 9 | **44.4%** | **44.4%** | 33.3% | **44.4%** | **44.4%** | 33.3% |
+| purple | `homonym` | 8 | **75.0%** | 62.5% | 62.5% | 62.5% | 50.0% | 37.5% |
+| purple | `letter_drop_to_set` | 8 | **37.5%** | **37.5%** | 25.0% | **37.5%** | **37.5%** | **37.5%** |
+| purple | `prefix_of_set` | 8 | 37.5% | **50.0%** | **50.0%** | 37.5% | **50.0%** | 25.0% |
+| purple | `anagram_of_set` | 8 | 37.5% | 25.0% | 37.5% | 37.5% | 37.5% | **50.0%** |
+| yellow | `hyponym` | 56 | 71.4% | 69.6% | 66.1% | 87.5% | **89.3%** | **89.3%** |
+| yellow | `category` | 47 | 61.7% | **63.8%** | 57.4% | 57.4% | 55.3% | 57.4% |
+| yellow | `adjective_similarity` | 36 | 58.3% | **72.2%** | 69.4% | 66.7% | **72.2%** | 69.4% |
+
+### Diagnostic Findings
+- **Exact 4-word candidate witnesses (`witnesses-26e`) is the standout winner:** Adding *only* `+11` exact-witness channels (`SharedWordNetConcept` + `SharedLetterEditTargets`, zero extra embedding lookups beyond board words) lifted **all four NYT colors** (`Y +4.1`, `G +5.8`, `B +3.3`, `P +4.1`), spiked `yellow hyponym` **`71.4% → 87.5%`**, `blue instance_hyponym` **`100%`**, `hard` synthetic `val` **`20.6% → 35.3%`**, and NYT 1st-guess **`38.0% → 47.9%` (`+9.9 pts`)**.
+- **Single-family effects match their mechanisms:** `phonetics-21e` drove `rhyme` from **`46.7% → 100.0%`** (`15/15`), though its NYT `test` solve rate dipped (`28.1%`) — real NYT sound groups are largely homophones-of-categories rather than plain rhymes. `letter-edits-35e` lifted `initial_swap_to_set` (`40.0% → 53.3%`), `prefix_of_set` (`37.5% → 50.0%`), and nudged NYT `test` up (`31.4%`, `1.785g`).
+- **Direct edge-summary MLP recovers full transfer at 52 channels:** Combining all 52 channels without `--edge-summary-width 16` (`all-52e`) hit the lowest synthetic `val_loss` (`1.8153`) and `61.4%` synthetic 1st-guess, while dipping on NYT (`31.4%`, `1.769g`). Adding `--edge-summary-width 16` (`all-52e-sum16`) restored **`33.9%` (`41/121`)**, **`1.884g`**, **`47.1%` 1st-guess**, lowest `one_away` (`191`), and **`W/L = +12 / -8`**.
+
+---
+
 ## Key Takeaways & Next Steps
 
-1. **Best current zero-shot recipe:** `StandaloneCandidateGINE` + `Qwen/Qwen3-Embedding-4B` (`30.6%` / `1.736` on NYT `test`, **`+8.3 pts`** over the old in-domain NYT-trained `0.6B` baseline without training on a single NYT puzzle).
+1. **Best current zero-shot recipe:** `StandaloneCandidateGINE` + `Qwen/Qwen3-Embedding-4B` + **`witnesses-26e`** (or **`all-52e-sum16`**): **`33.9%` (`41/121`)** solve rate, **`1.909` / `1.884` mean groups**, and **`47.9%` / `47.1%` 1st-guess** on zero-shot NYT `test` (**`+11.6 pts`** over the old in-domain NYT-trained `0.6B` baseline without seeing a single NYT puzzle).
 2. **Data scaling has saturated at `~3,000–4,000` puzzles** for the fixed 15-edge `StandaloneCandidateGINE` + `Qwen3-Embedding-4B` (generalization gap down to `+0.08`, NYT `test` plateaued at `1.719–1.752` mean groups across `1k–4k`).
 3. **Where to push next (still keeping NYT strictly held-out):**
-   - **Evaluate `gine-qwen4b-scale-{1000,2000,3000}` and `gine-qwen4b-15e` on the full `1,210`-puzzle NYT archive** (and verify multi-seed stability across 3 seeds).
-   - **Add domain-invariant edge channels** (`include_phonetics`, `include_letter_edits`, `include_concept_witnesses`) on `StandaloneCandidateGINE` + `4B` to further boost Purple/wordplay.
-   - **Test `Qwen/Qwen3-Embedding-8B` (`4096-d`)** or **`BoardGINE` + `Qwen3-Embedding-4B`**.
+   - **Test `witnesses-26e` + `--edge-summary-width 16`** and evaluate `15e-control`, `witnesses-26e`, and `all-52e-sum16` on the **full `1,210`-puzzle NYT archive** (drops SE from `±4.2 pts` to `±1.3 pts`) + multi-seed check.
+   - **Architecture on top of `witnesses-26e`:** test a **quartet-overlap / partition-conflict layer** (only sees scalar/edge competition across `|Q_a ∩ Q_b|`, avoiding board-level node overfitting) or `BoardGINE` + `witnesses-26e`.
+   - **Test `Qwen/Qwen3-Embedding-8B` (`4096-d`)** and **Wiktionary `SpecificPhraseCompletions`** (exact 4-word phrase witness overrides targeting `phrase_left_context` / `phrase_right_context` Purple groups).
+   - **Later:** targeted high-difficulty / curriculum training (`hard` + `very_hard` + underrepresented `relation_type`s) once architecture and feature channels settle.
 
 ## Reproduction Commands & Artifacts
 
@@ -161,6 +226,11 @@ All models below were trained strictly on `4,000` `full-v1` synthetic puzzles an
   - `weights/arch-eval/gine-qwen4b-scale-1000/model.pt` (`sha256=d73b1c74fbbd...`)
   - `weights/arch-eval/gine-qwen4b-scale-2000/model.pt` (`sha256=a97f0d630cbc...`)
   - `weights/arch-eval/gine-qwen4b-scale-3000/model.pt` (`sha256=00803609bbca...`)
+  - `weights/arch-eval/gine-qwen4b-phonetics/model.pt` (`sha256=f9f2825002af...`)
+  - `weights/arch-eval/gine-qwen4b-letter-edits/model.pt` (`sha256=0bf50331b108...`)
+  - `weights/arch-eval/gine-qwen4b-witnesses/model.pt` (`sha256=79d1c23c9238...`)
+  - `weights/arch-eval/gine-qwen4b-all-52e/model.pt` (`sha256=2fe94d58ff3f...`)
+  - `weights/arch-eval/gine-qwen4b-all-52e-sum16/model.pt` (`sha256=838d22e12f7c...`)
   - `weights/arch-eval/rgt-board-qwen4b-15e/model.pt` (`sha256=65fb92ed7bf5...`)
   - `weights/arch-eval/mst-qwen4b-only/model.pt` (`sha256=b2744e464b0a...`)
 - Commands:
@@ -218,4 +288,31 @@ All models below were trained strictly on `4,000` `full-v1` synthetic puzzles an
     --eval-val-games --eval-nyt-split test \
     --batch-size 16 --updates 6000 --eval-every 300 \
     --output-dir weights/arch-eval/gine-qwen4b-scale-2000
+
+  # Domain-invariant witnesses (26e, exact 4-word candidate overrides, --cache-only)
+  nix develop -c uv run python scripts/eval_synthetic_gine.py \
+    --embedding-model Qwen/Qwen3-Embedding-4B \
+    --embedding-revision 5cf2132abc99cad020ac570b19d031efec650f2b \
+    --cache-only \
+    --model-class StandaloneCandidateGINE \
+    --include-concept-witnesses --include-edit-targets \
+    --train-json data/datasets/full-v1/train/puzzles.json \
+    --val-json data/datasets/pilot-v1/val/puzzles.json \
+    --eval-val-games --eval-nyt-split test \
+    --batch-size 16 --updates 6000 --eval-every 300 \
+    --output-dir weights/arch-eval/gine-qwen4b-witnesses
+
+  # All 52 domain-invariant channels + direct quartet edge-summary MLP
+  nix develop -c uv run python scripts/eval_synthetic_gine.py \
+    --embedding-model Qwen/Qwen3-Embedding-4B \
+    --embedding-revision 5cf2132abc99cad020ac570b19d031efec650f2b \
+    --cache-only \
+    --model-class StandaloneCandidateGINE \
+    --include-phonetics --include-letter-edits --include-concept-witnesses --include-edit-targets \
+    --edge-summary-width 16 \
+    --train-json data/datasets/full-v1/train/puzzles.json \
+    --val-json data/datasets/pilot-v1/val/puzzles.json \
+    --eval-val-games --eval-nyt-split test \
+    --batch-size 16 --updates 6000 --eval-every 300 \
+    --output-dir weights/arch-eval/gine-qwen4b-all-52e-sum16
   ```

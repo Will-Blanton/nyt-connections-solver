@@ -8,13 +8,21 @@ import unittest
 import pandas as pd
 import torch
 
+_local_nltk = Path(__file__).resolve().parents[1] / 'data' / 'nltk_data'
+if _local_nltk.is_dir():
+    import nltk
+    if str(_local_nltk) not in nltk.data.path:
+        nltk.data.path.insert(0, str(_local_nltk))
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from nyt_connections_solver.feature_cache import TensorCache
 from nyt_connections_solver.edge_features import (
     CharacterOverlap, Anagrams, SpellingStructure, PhraseCompletions,
     SubstringSimilarity, EnglishLexicon, EmbeddingStore, EdgeFeatureComposer,
-    default_edge_providers,
+    SharedLetterEditTargets, default_edge_providers,
 )
+from nyt_connections_solver.graph_models import StandaloneCandidateGINE
+from nyt_connections_solver.training import candidate_artifacts
 from nyt_connections_solver.node_features import TextSpellingFeatures
 from nyt_connections_solver.data_loader import make_state_loaders, GraphConnectionsDataset
 from nyt_connections_solver.graph_features import build_graph_features
@@ -117,6 +125,62 @@ class GraphFeatureTests(unittest.TestCase):
                 torch.testing.assert_close(sample['x'], full_x[positions])
                 torch.testing.assert_close(sample['edge_features'], full_e[positions][:, positions])
             self.assertEqual(next(iter(loaders[size]))['x'].shape[1], 4 * size)
+
+    def test_optional_invariant_edges_and_candidate_witnesses_end_to_end(self):
+        import itertools
+
+        words = [
+            'wind', 'wine', 'wing', 'wink',
+            'gnu', 'knew', 'new', 'nu',
+            'least', 'slate', 'stale', 'tesla',
+            'cat', 'dog', 'horse', 'sheep',
+        ]
+        lexicon = EnglishLexicon()
+        target_provider = SharedLetterEditTargets(lexicon)
+        gidx = torch.tensor(list(itertools.combinations(range(16), 4)), dtype=torch.long)
+        fast = target_provider.encode_candidates(words, gidx)
+        # Verify bit-for-bit equivalence with the naive intersection loop across all 1,820 quartets.
+        naive = torch.zeros_like(fast)
+        ops = ('substitution', 'deletion')
+        aligns = ('first', 'last', 'internal_from_start', 'internal_from_end', 'anywhere')
+        for ch, (op, align) in enumerate((o, a) for o in ops for a in aligns):
+            groups = [target_provider.witnesses(w, op, align) for w in words]
+            for row, positions in enumerate(gidx.tolist()):
+                shared = frozenset.intersection(*(groups[i] for i in positions))
+                naive[row, ch] = target_provider.score(shared, op)
+        torch.testing.assert_close(fast, naive)
+        # Quartet (0, 1, 2, 3) is ['wind', 'wine', 'wing', 'wink'] -> shared deletion target 'win'.
+        self.assertGreater(fast[0].sum().item(), 0.0)
+
+        model = FakeEmbedder()
+        nodes, edges, _ = build_graph_features(
+            model, 'fake', revision='1', char_dim=16, use_spelling=False,
+            include_phonetics=True, include_letter_edits=True,
+            include_concept_witnesses=True, include_edit_targets=True,
+        )
+        self.assertEqual(edges.dim, 52)
+        self.assertEqual(len(edges.candidate_feature_channels), 11)
+        _, loaders = make_state_loaders(frame(words), model, None, 2,
+                                        feature_builder=nodes, edge_providers=edges)
+        artifacts = candidate_artifacts()
+        scorer = StandaloneCandidateGINE(
+            in_dim=nodes.dim, edge_dim=edges.dim, group_idx=artifacts[4]['idx'],
+            edge_hidden=16, gine_layers=2, readout_width=16, projection_width=16,
+            lin_layers=1, lin_width=16, attn_layers=1, attn_width=16, attn_heads=4,
+            edge_summary_width=16, **edges.model_options,
+        )
+        scorer.eval()
+        with torch.inference_mode():
+            for size in (2, 3, 4):
+                batch = next(iter(loaders[size]))
+                scores = scorer(
+                    batch['x'],
+                    group_idx=artifacts[size]['idx'],
+                    edge_features=batch['edge_features'],
+                    candidate_edge_features=batch['candidate_edge_features'],
+                )
+                self.assertEqual(scores.shape, (batch['x'].shape[0], artifacts[size]['idx'].shape[0], 1))
+                self.assertTrue(torch.isfinite(scores).all())
 
     def test_tensor_cache_put_many_round_trip(self):
         with tempfile.TemporaryDirectory() as directory:

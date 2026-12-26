@@ -1,4 +1,5 @@
 """Exact common lexical targets after one aligned substitution or deletion."""
+from collections import Counter
 from functools import lru_cache
 from math import log
 from string import ascii_lowercase
@@ -58,10 +59,21 @@ class SharedLetterEditTargets(LetterEditSimilarity):
         return result
 
     def encode_candidates(self, words, group_idx):
-        result = torch.zeros(len(group_idx),len(self.feature_names))
-        for channel,(operation,alignment) in enumerate((op,align) for op in OPERATIONS for align in ALIGNMENTS):
-            groups = [self.witnesses(w,operation,alignment) for w in words]
-            for row,positions in enumerate(group_idx.tolist()):
-                shared = frozenset.intersection(*(groups[i] for i in positions))
-                result[row,channel] = self.score(shared,operation)
+        result = torch.zeros(len(group_idx), len(self.feature_names))
+        rows = group_idx.tolist()
+        if not rows:
+            return result
+        min_distinct = min(len(set(positions)) for positions in rows)
+        for channel, (operation, alignment) in enumerate((op, align) for op in OPERATIONS for align in ALIGNMENTS):
+            groups = [self.witnesses(w, operation, alignment) for w in words]
+            counts = Counter(witness for g in groups for witness in g)
+            frequent = {witness for witness, count in counts.items() if count >= min_distinct}
+            if not frequent:
+                continue
+            filtered = [g & frequent for g in groups]
+            for row, positions in enumerate(rows):
+                if all(filtered[i] for i in positions):
+                    shared = frozenset.intersection(*(filtered[i] for i in positions))
+                    if shared:
+                        result[row, channel] = self.score(shared, operation)
         return result
