@@ -49,11 +49,19 @@ class TensorCache:
         return value.clone()
 
     def put(self, identity, words, value):
-        key = fingerprint([identity, list(words)])
-        value = value.detach().float().cpu().contiguous().clone()
-        self._memory[key] = value
-        if self.path is not None:
-            buffer = io.BytesIO()
-            torch.save(value, buffer)
+        self.put_many([(identity, words, value)])
+
+    def put_many(self, entries):
+        """Store multiple (identity, words, value) entries in a single SQLite transaction."""
+        rows = []
+        for identity, words, value in entries:
+            key = fingerprint([identity, list(words)])
+            stored = value.detach().float().cpu().contiguous().clone()
+            self._memory[key] = stored
+            if self.path is not None:
+                buffer = io.BytesIO()
+                torch.save(stored, buffer)
+                rows.append((key, buffer.getvalue()))
+        if self.path is not None and rows:
             with sqlite3.connect(self.path, timeout=60) as connection:
-                connection.execute('INSERT OR REPLACE INTO tensors VALUES (?, ?)', (key, buffer.getvalue()))
+                connection.executemany('INSERT OR REPLACE INTO tensors VALUES (?, ?)', rows)

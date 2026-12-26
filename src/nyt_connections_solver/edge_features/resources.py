@@ -92,18 +92,25 @@ class EmbeddingStore:
         self.model.eval()
         self.model.requires_grad_(False)
 
-    def encode(self, words):
+    def encode(self, words, *, chunk_size=256):
         words = list(words)
         found = {w: self.cache.get(self.identity, [w]) for w in dict.fromkeys(words)}
         missing = [w for w, vector in found.items() if vector is None]
         if missing:
+            put_many = getattr(self.cache, 'put_many', None)
             with torch.inference_mode():
-                vectors = torch.as_tensor(self.model.encode(
-                    missing, convert_to_tensor=True, show_progress_bar=False, prompt=''
-                )).detach().float().cpu()
-            if vectors.shape != (len(missing), self.dim) or not torch.isfinite(vectors).all():
-                raise ValueError('Invalid embedding output')
-            for word, vector in zip(missing, vectors):
-                self.cache.put(self.identity, [word], vector)
-                found[word] = vector
+                for start in range(0, len(missing), chunk_size):
+                    chunk = missing[start:start + chunk_size]
+                    vectors = torch.as_tensor(self.model.encode(
+                        chunk, convert_to_tensor=True, show_progress_bar=False, prompt=''
+                    )).detach().float().cpu()
+                    if vectors.shape != (len(chunk), self.dim) or not torch.isfinite(vectors).all():
+                        raise ValueError('Invalid embedding output')
+                    if put_many is not None:
+                        put_many([(self.identity, [word], vector) for word, vector in zip(chunk, vectors)])
+                    else:
+                        for word, vector in zip(chunk, vectors):
+                            self.cache.put(self.identity, [word], vector)
+                    for word, vector in zip(chunk, vectors):
+                        found[word] = vector
         return torch.stack([found[w] for w in words]) if words else torch.empty(0, self.dim)

@@ -118,6 +118,23 @@ class GraphFeatureTests(unittest.TestCase):
                 torch.testing.assert_close(sample['edge_features'], full_e[positions][:, positions])
             self.assertEqual(next(iter(loaders[size]))['x'].shape[1], 4 * size)
 
+    def test_tensor_cache_put_many_round_trip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cache = TensorCache(directory)
+            ident = {'type': 'test_emb', 'version': 1}
+            entries = [
+                (ident, ['alpha'], torch.tensor([1.0, 2.0, 3.0])),
+                (ident, ['beta'], torch.tensor([4.0, 5.0, 6.0])),
+                (ident, ['gamma'], torch.tensor([7.0, 8.0, 9.0])),
+            ]
+            cache.put_many(entries)
+            for _, words, expected in entries:
+                torch.testing.assert_close(cache.get(ident, words), expected)
+            reloaded = TensorCache(directory)
+            for _, words, expected in entries:
+                torch.testing.assert_close(reloaded.get(ident, words), expected)
+            self.assertIsNone(reloaded.get(ident, ['missing']))
+
 
 
 if __name__ == '__main__':

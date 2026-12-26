@@ -2,6 +2,7 @@
 """Train StandaloneCandidateGINE on synthetic (or mixed) puzzles and evaluate on NYT."""
 import argparse
 from collections import Counter
+from collections.abc import Mapping
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
@@ -27,6 +28,8 @@ from nyt_connections_solver.data_loader import (
 from nyt_connections_solver.evaluation.feedback import evaluate_feedback_games
 from nyt_connections_solver.evaluation.search import Puzzle
 from nyt_connections_solver.feedback_search import FeedbackSearchHarness
+from nyt_connections_solver.edge_features.resources import letters
+from nyt_connections_solver.feature_cache import TensorCache
 from nyt_connections_solver.graph_features import build_graph_features
 from nyt_connections_solver.graph_models import BoardGINE, RelationalGraphTransformer
 from nyt_connections_solver.harness import SearchHarness
@@ -69,6 +72,167 @@ def forward_model(model, x, group_idx, edge_features=None, *, uses_edges: bool):
     if uses_edges:
         return model(x, group_idx=group_idx, edge_features=edge_features)
     return model(x, group_idx=group_idx)
+
+
+def _move_to_device(obj, dev):
+    if torch.is_tensor(obj):
+        return obj.to(dev)
+    if isinstance(obj, tuple):
+        return tuple(_move_to_device(x, dev) for x in obj)
+    if isinstance(obj, list):
+        return [_move_to_device(x, dev) for x in obj]
+    if isinstance(obj, Mapping):
+        return {k: _move_to_device(v, dev) for k, v in obj.items()}
+    return obj
+
+
+class HybridSentenceTransformer(torch.nn.Module):
+    """Run early Qwen3 layers on CUDA and remaining layers on CPU to fit 8 GB VRAM."""
+
+    def __init__(self, st_model, gpu_embed_layers: int):
+        super().__init__()
+        self.st_model = st_model
+        self._handles = []
+        am = st_model[0].auto_model
+        split = min(max(0, int(gpu_embed_layers)), len(am.layers))
+        self.split = split
+        for i, layer in enumerate(am.layers):
+            dev = 'cuda' if i < split else 'cpu'
+            layer.to(dev)
+            handle = layer.register_forward_pre_hook(
+                lambda mod, a, kw, d=dev: (_move_to_device(a, d), _move_to_device(kw, d)),
+                with_kwargs=True,
+            )
+            self._handles.append(handle)
+        norm_handle = am.norm.register_forward_pre_hook(
+            lambda mod, a, kw: (_move_to_device(a, 'cpu'), _move_to_device(kw, 'cpu')),
+            with_kwargs=True,
+        )
+        self._handles.append(norm_handle)
+        print(
+            f'Hybrid encoder active: {split}/{len(am.layers)} Transformer layers on CUDA, '
+            f'{len(am.layers) - split} + embed/norm on CPU (bfloat16)',
+            flush=True,
+        )
+
+    def __getitem__(self, idx):
+        return self.st_model[idx]
+
+    def get_embedding_dimension(self):
+        dim_fn = getattr(self.st_model, 'get_embedding_dimension', None)
+        return dim_fn() if dim_fn is not None else self.st_model.get_sentence_embedding_dimension()
+
+    def get_sentence_embedding_dimension(self):
+        return self.get_embedding_dimension()
+
+    def to(self, *args, **kwargs):
+        target = args[0] if args else kwargs.get('device')
+        if target is not None and str(target) == 'cpu':
+            for handle in self._handles:
+                handle.remove()
+            self._handles.clear()
+            self.st_model.to('cpu')
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            return self
+        return super().to(*args, **kwargs)
+
+    def encode(self, sentences, batch_size: int = 128, convert_to_tensor: bool = True, **kwargs):
+        sentences = list(sentences)
+        if not sentences:
+            dim = self.get_embedding_dimension()
+            empty = torch.empty(0, dim, dtype=torch.float32)
+            return empty if convert_to_tensor else empty.numpy()
+        batches = []
+        with torch.inference_mode():
+            for start in range(0, len(sentences), batch_size):
+                chunk = sentences[start:start + batch_size]
+                feats = self.st_model.preprocess(chunk)
+                out = self.st_model(feats)['sentence_embedding'].detach().float().cpu()
+                batches.append(out)
+        result = torch.cat(batches, dim=0)
+        return result if convert_to_tensor else result.numpy()
+
+
+def load_sentence_encoder(model_name: str, revision: str | None, device: torch.device, gpu_embed_layers: int = 36):
+    """Load SentenceTransformer normally if it fits in VRAM, else split layers across GPU/CPU."""
+    from sentence_transformers import SentenceTransformer
+
+    st_model = SentenceTransformer(
+        model_name,
+        revision=revision,
+        device='cpu',
+        model_kwargs={'torch_dtype': torch.bfloat16},
+    )
+    param_bytes = sum(p.numel() * p.element_size() for p in st_model.parameters())
+    limit_bytes = 6 * (1024 ** 3)
+    if device.type == 'cuda' and param_bytes > limit_bytes:
+        print(
+            f'Encoder {model_name} is {param_bytes / (1024 ** 3):.2f} GiB in bfloat16 '
+            f'(> 6.0 GiB); using hybrid GPU/CPU split',
+            flush=True,
+        )
+        return HybridSentenceTransformer(st_model, gpu_embed_layers=gpu_embed_layers)
+    st_model.to(str(device))
+    return st_model
+
+
+def prewarm_embeddings(
+    emb_store,
+    words: set[str],
+    edges,
+    *,
+    uses_edges: bool,
+    min_fragment_length: int = 3,
+    chunk_size: int = 256,
+):
+    """Batch-embed and cache all unique board words and (if used) WordNet fragments."""
+    strings = set(words)
+    if uses_edges and edges is not None:
+        lexicon = None
+        for provider in edges.providers:
+            lex = getattr(provider, 'lexicon', None)
+            if lex is not None and hasattr(lex, 'words'):
+                lexicon = lex
+                break
+        if lexicon is not None:
+            for w in words:
+                nw = letters(w)
+                for k in range(min_fragment_length, len(nw)):
+                    p = nw[:k]
+                    s = nw[-k:]
+                    if p in lexicon.words:
+                        strings.add(p)
+                    if s in lexicon.words:
+                        strings.add(s)
+
+    ordered = sorted(strings)
+    missing = [w for w in ordered if emb_store.cache.get(emb_store.identity, [w]) is None]
+    cached = len(ordered) - len(missing)
+    print(
+        f'Pre-warming embeddings ({emb_store.identity["model"]}, dim={emb_store.dim}): '
+        f'{len(ordered)} unique strings ({cached} cached, {len(missing)} to embed)',
+        flush=True,
+    )
+    if not missing:
+        return
+    t0 = perf_counter()
+    done = 0
+    next_log = 2560
+    for start in range(0, len(missing), chunk_size):
+        chunk = missing[start:start + chunk_size]
+        emb_store.encode(chunk, chunk_size=chunk_size)
+        done += len(chunk)
+        if done >= next_log or done == len(missing):
+            elapsed = max(1e-6, perf_counter() - t0)
+            rate = done / elapsed
+            eta_min = (len(missing) - done) / max(1e-6, rate) / 60.0
+            print(
+                f'  [prewarm] {done}/{len(missing)} ({rate:.1f} words/s, '
+                f'elapsed {elapsed/60.0:.1f}m, ETA {eta_min:.1f}m)',
+                flush=True,
+            )
+            next_log += 2560
 
 
 def write_json(path: Path, value) -> None:
@@ -363,6 +527,12 @@ def main():
     parser.add_argument('--amp', action='store_true', help='Use bfloat16 autocast on CUDA')
     parser.add_argument('--output-dir', type=Path, required=True)
     parser.add_argument('--cache-dir', type=Path, default=ROOT / 'data/feature_cache/graph')
+    parser.add_argument('--embedding-model', type=str, default=None,
+                        help='Override embedding model name from config')
+    parser.add_argument('--embedding-revision', type=str, default=None,
+                        help='Override embedding model revision (auto-detected when omitted with --embedding-model)')
+    parser.add_argument('--gpu-embed-layers', type=int, default=36,
+                        help='Number of early Transformer layers placed on CUDA in hybrid GPU/CPU mode')
     parser.add_argument('--device', default='auto')
     parser.add_argument('--seed', type=int)
     parser.add_argument('--updates', type=int)
@@ -418,11 +588,11 @@ def main():
         checkpoint = torch.load(args.eval_checkpoint, map_location='cpu', weights_only=True)
         ckpt_class = checkpoint['model_class']
         ckpt_uses_edges = ckpt_class in EDGE_MODEL_CLASSES
-        from sentence_transformers import SentenceTransformer
-        encoder = SentenceTransformer(
+        encoder = load_sentence_encoder(
             checkpoint['embedding_model_name'],
-            revision=checkpoint['feature_metadata']['options']['revision'],
-            device=str(device),
+            checkpoint['feature_metadata']['options']['revision'],
+            device,
+            gpu_embed_layers=args.gpu_embed_layers,
         )
         nodes, edges, _ = build_graph_features(
             encoder,
@@ -437,6 +607,12 @@ def main():
                 max_chars=checkpoint['feature_metadata']['nodes']['max_chars'],
             )
         active_edges = edges if ckpt_uses_edges else None
+        eval_words = {w for puzzles in eval_nyt_sets.values() for p in puzzles for w in p.words}
+        prewarm_embeddings(
+            nodes.embeddings, eval_words, active_edges,
+            uses_edges=ckpt_uses_edges,
+            min_fragment_length=checkpoint['feature_metadata']['options'].get('min_fragment_length', 3),
+        )
         seen_eval = set()
         for puzzles in eval_nyt_sets.values():
             for puzzle in puzzles:
@@ -527,9 +703,60 @@ def main():
             'gate_init_bias': args.gate_init_bias,
         }
 
+    emb_name = args.embedding_model or config['embedding_model_name']
+    if args.embedding_model:
+        emb_rev = args.embedding_revision
+        if emb_rev is None:
+            ref_path = Path.home() / '.cache/huggingface/hub' / f'models--{emb_name.replace("/", "--")}' / 'refs/main'
+            if ref_path.is_file():
+                emb_rev = ref_path.read_text(encoding='utf-8').strip() or None
+    else:
+        emb_rev = args.embedding_revision or config['feature_options']['revision']
+    feature_options = {**config['feature_options'], 'revision': emb_rev}
+
+    print(
+        f"Preparing features ({args.model_class}, uses_edges={uses_edges}, emb={emb_name}): "
+        f"train={train_frame['date'].nunique()} puzzles, "
+        f"val={val_frame['date'].nunique() if val_frame is not None else 0}, "
+        f"eval_nyt={ {k: len(v) for k, v in eval_nyt_sets.items()} } | device={device}",
+        flush=True,
+    )
+    t0 = perf_counter()
+    encoder = load_sentence_encoder(
+        emb_name,
+        emb_rev,
+        device,
+        gpu_embed_layers=args.gpu_embed_layers,
+    )
+    nodes, edges, metadata = build_graph_features(
+        encoder,
+        emb_name,
+        cache_dir=args.cache_dir,
+        **feature_options,
+    )
+    if args.model_class == 'ModernSetTransformer' and args.fusion_mode != 'none':
+        nodes = MultiModalNodeFeatures(nodes.embeddings)
+        model_config['in_dim'] = nodes.dim
+        model_config['sem_dim'] = nodes.sem_dim
+        model_config['phon_dim'] = nodes.phon_dim
+        model_config['max_chars'] = nodes.max_chars
+        metadata = {**metadata, 'nodes': nodes.cache_identity}
+    else:
+        model_config['in_dim'] = nodes.dim
+    if uses_edges:
+        model_config['edge_dim'] = edges.dim
+        if list(edges.feature_names) != config['edge_feature_names']:
+            raise ValueError('Edge feature definitions differ from config/gine-baseline.json')
+    if uses_edges and emb_name == config['embedding_model_name'] and metadata != config['feature_metadata']:
+        raise ValueError('Feature definitions/resources differ from config/gine-baseline.json')
+    active_edges = edges if uses_edges else None
+
     run_meta = {
         'timestamp_utc': datetime.now(timezone.utc).isoformat(),
         'config': str(args.config),
+        'embedding_model_name': emb_name,
+        'embedding_revision': metadata['nodes'].get('embedding', {}).get('revision') if isinstance(metadata.get('nodes'), dict) else emb_rev,
+        'gpu_embed_layers': args.gpu_embed_layers,
         'model_class': args.model_class,
         'model_config': model_config,
         'uses_edges': uses_edges,
@@ -550,40 +777,19 @@ def main():
     }
     write_json(args.output_dir / 'run-config.json', run_meta)
 
-    print(
-        f"Preparing features ({args.model_class}, uses_edges={uses_edges}): "
-        f"train={run_meta['train_puzzles']} puzzles, val={run_meta['val_puzzles']}, "
-        f"eval_nyt={run_meta['eval_nyt_puzzles']} | device={device}",
-        flush=True,
+    all_words = {w for group in train_frame['connections'] for w in group}
+    if val_frame is not None:
+        all_words.update(w for group in val_frame['connections'] for w in group)
+    for puzzles in eval_nyt_sets.values():
+        for puzzle in puzzles:
+            all_words.update(puzzle.words)
+    prewarm_embeddings(
+        nodes.embeddings,
+        all_words,
+        active_edges,
+        uses_edges=uses_edges,
+        min_fragment_length=feature_options.get('min_fragment_length', 3),
     )
-    t0 = perf_counter()
-    from sentence_transformers import SentenceTransformer
-    encoder = SentenceTransformer(
-        config['embedding_model_name'],
-        revision=config['feature_options']['revision'],
-        device=str(device),
-    )
-    nodes, edges, metadata = build_graph_features(
-        encoder,
-        config['embedding_model_name'],
-        cache_dir=args.cache_dir,
-        **config['feature_options'],
-    )
-    if args.model_class == 'ModernSetTransformer' and args.fusion_mode != 'none':
-        nodes = MultiModalNodeFeatures(nodes.embeddings)
-        model_config['in_dim'] = nodes.dim
-        model_config['sem_dim'] = nodes.sem_dim
-        model_config['phon_dim'] = nodes.phon_dim
-        model_config['max_chars'] = nodes.max_chars
-        metadata = {**metadata, 'nodes': nodes.cache_identity}
-    if uses_edges and (
-        metadata != config['feature_metadata']
-        or list(edges.feature_names) != config['edge_feature_names']
-        or nodes.dim != model_config['in_dim']
-        or edges.dim != model_config['edge_dim']
-    ):
-        raise ValueError('Feature definitions/resources differ from config/gine-baseline.json')
-    active_edges = edges if uses_edges else None
 
     train_datasets, _ = make_state_loaders(
         train_frame, encoder, None, training['batch_size'],
@@ -670,7 +876,7 @@ def main():
             'model_class': args.model_class,
             'model_config': model_config,
             'model_state_dict': model.state_dict(),
-            'embedding_model_name': config['embedding_model_name'],
+            'embedding_model_name': emb_name,
             'feature_metadata': metadata,
             'edge_feature_names': list(edges.feature_names) if uses_edges else [],
             'dataset_path': str((ROOT / config['dataset_path']).resolve()),
