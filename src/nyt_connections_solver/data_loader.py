@@ -3,6 +3,7 @@ import ast
 import itertools
 import json
 from pathlib import Path
+import random
 import pandas as pd
 import torch
 from torch.utils.data import Dataset, DataLoader, default_collate
@@ -33,7 +34,48 @@ def load_connections(path):
     return frame.reset_index(drop=True)
 
 
-def load_synthetic_connections(path, *, prefix=None):
+def subsample_synthetic_puzzles(puzzles, max_puzzles, *, seed=42):
+    """Select a stratified, strictly nested subset of synthetic puzzles by difficulty_band.
+
+    Uses sequential Sainte-Laguë divisor apportionment so band proportions match
+    the full dataset closely and subsets are house-monotone (S_{N1} ⊂ S_{N2} for N1 < N2).
+    """
+    if max_puzzles is None:
+        return list(puzzles)
+    max_puzzles = int(max_puzzles)
+    if max_puzzles < 1:
+        raise ValueError('max_puzzles must be >= 1')
+    if max_puzzles >= len(puzzles):
+        return list(puzzles)
+
+    by_band = {}
+    for orig_idx, puzzle in enumerate(puzzles):
+        raw_band = puzzle.get('difficulty_band') if isinstance(puzzle, dict) else ''
+        band = str(raw_band or 'unlabeled').strip().lower()
+        by_band.setdefault(band, []).append((orig_idx, puzzle))
+
+    rng = random.Random(seed)
+    bands = sorted(by_band)
+    shuffled = {}
+    for band in bands:
+        items = list(by_band[band])
+        rng.shuffle(items)
+        shuffled[band] = items
+
+    taken = {band: 0 for band in bands}
+    for _ in range(max_puzzles):
+        best_band = max(
+            (band for band in bands if taken[band] < len(shuffled[band])),
+            key=lambda band: (len(shuffled[band]) / (taken[band] + 0.5), len(shuffled[band]), band),
+        )
+        taken[best_band] += 1
+
+    selected = [item for band in bands for item in shuffled[band][:taken[band]]]
+    selected.sort(key=lambda pair: pair[0])
+    return [puzzle for _, puzzle in selected]
+
+
+def load_synthetic_connections(path, *, prefix=None, max_puzzles=None, subsample_seed=42):
     """Read synthetic sampler JSON into the same DataFrame schema as load_connections.
 
     Emits four rows per puzzle in (Purple, Blue, Green, Yellow) order with
@@ -50,6 +92,7 @@ def load_synthetic_connections(path, *, prefix=None):
         raise ValueError(f'Expected a JSON list of puzzles in {source}')
     if not puzzles:
         raise ValueError(f'Synthetic dataset {source} contains no puzzles')
+    puzzles = subsample_synthetic_puzzles(puzzles, max_puzzles, seed=subsample_seed)
 
     id_prefix = source.stem if prefix is None else str(prefix)
     if not id_prefix:

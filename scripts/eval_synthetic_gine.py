@@ -154,6 +154,38 @@ class HybridSentenceTransformer(torch.nn.Module):
         return result if convert_to_tensor else result.numpy()
 
 
+class CacheOnlyEncoder(torch.nn.Module):
+    """Stand-in encoder when all required word/fragment vectors are already in TensorCache."""
+
+    def __init__(self, dimension: int):
+        super().__init__()
+        self.dimension = int(dimension)
+
+    def get_embedding_dimension(self) -> int:
+        return self.dimension
+
+    def get_sentence_embedding_dimension(self) -> int:
+        return self.dimension
+
+    def encode(self, *args, **kwargs):
+        raise RuntimeError('Cache miss under --cache-only; rerun without --cache-only')
+
+
+def infer_cache_embed_dim(emb_name: str, config: dict, explicit_dim: int | None = None) -> int:
+    if explicit_dim is not None:
+        return int(explicit_dim)
+    lower = emb_name.lower()
+    if '0.6b' in lower:
+        return 1024
+    if '4b' in lower:
+        return 2560
+    if '8b' in lower:
+        return 4096
+    if emb_name == config.get('embedding_model_name'):
+        return int(config['feature_metadata']['nodes']['embedding']['dim'])
+    raise ValueError(f'Cannot infer embedding dimension for {emb_name!r}; pass --cache-embed-dim')
+
+
 def load_sentence_encoder(model_name: str, revision: str | None, device: torch.device, gpu_embed_layers: int = 36):
     """Load SentenceTransformer normally if it fits in VRAM, else split layers across GPU/CPU."""
     from sentence_transformers import SentenceTransformer
@@ -492,6 +524,10 @@ def main():
     parser.add_argument('--config', type=Path, default=ROOT / 'config/gine-baseline.json')
     parser.add_argument('--train-json', type=Path, nargs='*', default=[],
                         help='One or more synthetic JSON files for training')
+    parser.add_argument('--max-train-puzzles', type=int, default=None,
+                        help='Optional stratified nested subsample size for a single --train-json file')
+    parser.add_argument('--subsample-seed', type=int, default=42,
+                        help='Deterministic seed for stratified nested subsampling')
     parser.add_argument('--val-json', type=Path,
                         help='Optional synthetic JSON file for validation checkpoint selection')
     parser.add_argument('--include-nyt-train', action='store_true',
@@ -527,6 +563,10 @@ def main():
     parser.add_argument('--amp', action='store_true', help='Use bfloat16 autocast on CUDA')
     parser.add_argument('--output-dir', type=Path, required=True)
     parser.add_argument('--cache-dir', type=Path, default=ROOT / 'data/feature_cache/graph')
+    parser.add_argument('--cache-only', action='store_true',
+                        help='Fail on cache misses; skip loading the embedding model weights')
+    parser.add_argument('--cache-embed-dim', type=int, default=None,
+                        help='Explicit embedding dimension for --cache-only when not inferrable from model name')
     parser.add_argument('--embedding-model', type=str, default=None,
                         help='Override embedding model name from config')
     parser.add_argument('--embedding-revision', type=str, default=None,
@@ -561,6 +601,11 @@ def main():
             parser.error('--eval-every must be a positive multiple of 3')
         if args.grad_accum < 1:
             parser.error('--grad-accum must be >= 1')
+        if args.max_train_puzzles is not None:
+            if args.max_train_puzzles < 1:
+                parser.error('--max-train-puzzles must be >= 1')
+            if len(args.train_json) != 1:
+                parser.error('--max-train-puzzles requires exactly one --train-json file')
 
     nyt_frame = load_connections(ROOT / config['dataset_path'])
 
@@ -588,12 +633,19 @@ def main():
         checkpoint = torch.load(args.eval_checkpoint, map_location='cpu', weights_only=True)
         ckpt_class = checkpoint['model_class']
         ckpt_uses_edges = ckpt_class in EDGE_MODEL_CLASSES
-        encoder = load_sentence_encoder(
-            checkpoint['embedding_model_name'],
-            checkpoint['feature_metadata']['options']['revision'],
-            device,
-            gpu_embed_layers=args.gpu_embed_layers,
-        )
+        if args.cache_only:
+            ckpt_emb_dim = (
+                checkpoint['feature_metadata'].get('nodes', {}).get('embedding', {}).get('dim')
+                or infer_cache_embed_dim(checkpoint['embedding_model_name'], config, args.cache_embed_dim)
+            )
+            encoder = CacheOnlyEncoder(ckpt_emb_dim)
+        else:
+            encoder = load_sentence_encoder(
+                checkpoint['embedding_model_name'],
+                checkpoint['feature_metadata']['options']['revision'],
+                device,
+                gpu_embed_layers=args.gpu_embed_layers,
+            )
         nodes, edges, _ = build_graph_features(
             encoder,
             checkpoint['embedding_model_name'],
@@ -607,12 +659,13 @@ def main():
                 max_chars=checkpoint['feature_metadata']['nodes']['max_chars'],
             )
         active_edges = edges if ckpt_uses_edges else None
-        eval_words = {w for puzzles in eval_nyt_sets.values() for p in puzzles for w in p.words}
-        prewarm_embeddings(
-            nodes.embeddings, eval_words, active_edges,
-            uses_edges=ckpt_uses_edges,
-            min_fragment_length=checkpoint['feature_metadata']['options'].get('min_fragment_length', 3),
-        )
+        if not args.cache_only:
+            eval_words = {w for puzzles in eval_nyt_sets.values() for p in puzzles for w in p.words}
+            prewarm_embeddings(
+                nodes.embeddings, eval_words, active_edges,
+                uses_edges=ckpt_uses_edges,
+                min_fragment_length=checkpoint['feature_metadata']['options'].get('min_fragment_length', 3),
+            )
         seen_eval = set()
         for puzzles in eval_nyt_sets.values():
             for puzzle in puzzles:
@@ -646,7 +699,12 @@ def main():
             raise ValueError('NYT CSV is missing configured training dates')
         train_frames.append(nyt_train)
     for idx, path in enumerate(args.train_json):
-        train_frames.append(load_synthetic_connections(path, prefix=f'syn{idx}_{path.stem}'))
+        train_frames.append(load_synthetic_connections(
+            path,
+            prefix=f'syn{idx}_{path.stem}',
+            max_puzzles=args.max_train_puzzles,
+            subsample_seed=args.subsample_seed,
+        ))
     train_frame = pd.concat(train_frames, ignore_index=True)
 
     val_frame = load_synthetic_connections(args.val_json, prefix=f'val_{args.val_json.stem}') if args.val_json else None
@@ -722,12 +780,16 @@ def main():
         flush=True,
     )
     t0 = perf_counter()
-    encoder = load_sentence_encoder(
-        emb_name,
-        emb_rev,
-        device,
-        gpu_embed_layers=args.gpu_embed_layers,
-    )
+    if args.cache_only:
+        encoder = CacheOnlyEncoder(infer_cache_embed_dim(emb_name, config, args.cache_embed_dim))
+        print(f'Cache-only mode enabled ({emb_name}, dim={encoder.dimension})', flush=True)
+    else:
+        encoder = load_sentence_encoder(
+            emb_name,
+            emb_rev,
+            device,
+            gpu_embed_layers=args.gpu_embed_layers,
+        )
     nodes, edges, metadata = build_graph_features(
         encoder,
         emb_name,
@@ -761,6 +823,9 @@ def main():
         'model_config': model_config,
         'uses_edges': uses_edges,
         'train_json': [str(p) for p in args.train_json],
+        'max_train_puzzles': args.max_train_puzzles,
+        'subsample_seed': args.subsample_seed if args.max_train_puzzles is not None else None,
+        'cache_only': args.cache_only,
         'val_json': str(args.val_json) if args.val_json else None,
         'include_nyt_train': args.include_nyt_train,
         'train_puzzles': int(train_frame['date'].nunique()),
@@ -777,19 +842,20 @@ def main():
     }
     write_json(args.output_dir / 'run-config.json', run_meta)
 
-    all_words = {w for group in train_frame['connections'] for w in group}
-    if val_frame is not None:
-        all_words.update(w for group in val_frame['connections'] for w in group)
-    for puzzles in eval_nyt_sets.values():
-        for puzzle in puzzles:
-            all_words.update(puzzle.words)
-    prewarm_embeddings(
-        nodes.embeddings,
-        all_words,
-        active_edges,
-        uses_edges=uses_edges,
-        min_fragment_length=feature_options.get('min_fragment_length', 3),
-    )
+    if not args.cache_only:
+        all_words = {w for group in train_frame['connections'] for w in group}
+        if val_frame is not None:
+            all_words.update(w for group in val_frame['connections'] for w in group)
+        for puzzles in eval_nyt_sets.values():
+            for puzzle in puzzles:
+                all_words.update(puzzle.words)
+        prewarm_embeddings(
+            nodes.embeddings,
+            all_words,
+            active_edges,
+            uses_edges=uses_edges,
+            min_fragment_length=feature_options.get('min_fragment_length', 3),
+        )
 
     train_datasets, _ = make_state_loaders(
         train_frame, encoder, None, training['batch_size'],

@@ -14,6 +14,9 @@
    - Every architecture improved strongly on **synthetic `val`** with `4B` embeddings (`+2.1` to `+11.7 pts`).
    - On **zero-shot NYT `test`**, only candidate-local **`StandaloneCandidateGINE`** converted the richer `2560-d` vectors into a huge transfer jump (`22.3% → 30.6%`).
    - Bilinear `Q K^T` attention / FFN Transformers (`RelationalGraphTransformer`, `ModernSetTransformer`) fit the synthetic topic subspaces much more tightly (`train 1.14`, `val_loss 1.52`), limiting zero-shot NYT transfer (`16.5%` / `8.3%`).
+3. **Synthetic data scaling with `Qwen3-Embedding-4B` saturates by `2,000–4,000` puzzles:**
+   - Moving from `500 → 1,000 → 2,000` stratified nested synthetic puzzles drove `val_loss` from `2.3905 → 2.2237 → 2.1462` and zero-shot NYT `test` from `21.5% (1.471g) → 28.9% (1.736g) → 30.6% (1.752g)`.
+   - From `2,000 → 3,000 → 4,000`, `val_loss` flattened (`2.1462 → 2.0911 → 2.1005`), the train–val gap closed to `0.08`, and NYT `test` plateaued (`1.752g → 1.719g → 1.736g`; `27.3–30.6%`, within `±4.2 pt` binomial SE on `n=121`). Generating >4k more puzzles from the *current* graph/15-edge setup has sharply diminishing returns.
 
 ---
 
@@ -105,19 +108,59 @@ All models below were trained strictly on `4,000` `full-v1` synthetic puzzles an
 
 ---
 
+## 3. Synthetic Data Scaling Curve (`StandaloneCandidateGINE` + `Qwen3-Embedding-4B`: `500 → 4,000`)
+
+### Design: Stratified Nested Subsampling (`--max-train-puzzles`, `--cache-only`)
+- `data/datasets/full-v1/train/puzzles.json` interleaved difficulty buckets round-robin until `very_hard` exhausted at `400`, so naive prefix slicing (`[:500]`, `[:1000]`) contains `25%` `very_hard` instead of the full dataset's `25% low / 35% medium / 30% hard / 10% very_hard` distribution.
+- `subsample_synthetic_puzzles` (`src/nyt_connections_solver/data_loader.py`) stratifies by `difficulty_band` with sequential Sainte-Laguë apportionment (`subsample_seed=42`), producing **strictly nested** subsets `S_500 ⊂ S_1000 ⊂ S_2000 ⊂ S_3000 ⊂ S_4000` with exact `25% / 35% / 30% / 10%` ratios at every point.
+- All 4 new runs (`500`–`3,000`) reused the already-cached `Qwen/Qwen3-Embedding-4B` vectors (`revision=5cf2132abc99cad020ac570b19d031efec650f2b`, `dim=2560`) via `--cache-only`, matching `gine-qwen4b-15e` (`seed=10`, `batch_size=16`, `lr=0.000980`, `wd=0.005032`, `0` NYT seen).
+
+### 5-Point Scaling Results (`StandaloneCandidateGINE`, `0.71M` params, 15 edges)
+
+| Train `N` | Unique `relation_id`s | Bands (`L / M / H / VH`) | Best Update / Budget | Best `val_loss` | Train @ Best | Gap (`val - train`) | Syn `val` (`145`) | Syn Groups | Syn 1st | NYT `test` (`121`) | NYT Groups | NYT 1st | NYT Y / G / B / P |
+|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **500** | 1,892 | `125 / 175 / 150 / 50` | `900 / 3600` | 2.3905 | 1.8155 | +0.575 | 47.6% (`69`) | 2.386 | 48.3% | 21.5% (`26`) | 1.471 | **38.8%** | 51.2 / 42.1 / 29.8 / 24.0 |
+| **1,000** | 3,601 | `250 / 350 / 300 / 100` | `2250 / 4500` | 2.2237 | 1.7756 | +0.448 | 46.2% (`67`) | 2.338 | **53.1%** | 28.9% (`35`) | 1.736 | 37.2% | **60.3** / 43.8 / 38.0 / 31.4 |
+| **2,000** | 6,471 | `500 / 700 / 600 / 200` | `4500 / 6000` | 2.1462 | 1.9109 | +0.235 | 44.8% (`65`) | 2.310 | 46.9% | **30.6% (`37`)** | **1.752** | 38.0% | 58.7 / **45.5** / **38.8** / 32.2 |
+| **3,000** | 8,859 | `750 / 1050 / 900 / 300` | `3600 / 6000` | **2.0911** | 1.9913 | +0.100 | **48.3% (`70`)** | **2.448** | 51.0% | 27.3% (`33`) | 1.719 | 36.4% | 57.9 / **45.5** / 38.0 / 30.6 |
+| **4,000** | 10,825 | `1000 / 1400 / 1200 / 400` | `2700 / 6000` | 2.1005 | 2.0221 | **+0.078** | 47.6% (`69`) | 2.400 | 49.7% | **30.6% (`37`)** | 1.736 | 38.0% | 57.9 / 43.8 / **38.8** / **33.1** |
+
+*Note: on `N=121` NYT `test` puzzles, binomial standard error around `30%` is `±4.2 pts` (`~±5` puzzles); `mean_correct_groups` across `1k–4k` sits in a tight `1.719–1.752` band. For `N=500`, `final_val` climbed to `2.9594` (strong overfitting past `u=900`); by `N=4,000`, `final_val` stayed at `2.1570`.*
+
+### Synthetic `val` (`145`) by Difficulty Band Across Dataset Size
+
+| Train `N` | `low` (`n=40`) | `medium` (`n=51`) | `hard` (`n=34`) | `very_hard` (`n=20`) |
+|---:|---:|---:|---:|---:|
+| **500** | 67.5% (`27`, `3.02g`) | 56.9% (`29`, `2.67g`) | 23.5% (`8`, `1.53g`) | 25.0% (`5`, `1.85g`) |
+| **1,000** | 65.0% (`26`, `2.95g`) | 52.9% (`27`, `2.53g`) | 20.6% (`7`, `1.50g`) | **35.0% (`7`, `2.05g`)** |
+| **2,000** | 62.5% (`25`, `2.88g`) | **60.8% (`31`, `2.82g`)** | 17.6% (`6`, `1.38g`) | 15.0% (`3`, `1.45g`) |
+| **3,000** | 70.0% (`28`, `3.15g`) | 52.9% (`27`, `2.61g`) | **29.4% (`10`, `1.71g`)** | 25.0% (`5`, `1.90g`) |
+| **4,000** | **72.5% (`29`, `3.20g`)** | 56.9% (`29`, `2.69g`) | 20.6% (`7`, `1.47g`) | 20.0% (`4`, `1.65g`) |
+
+### Marginal Returns & Recommendation on Generating >4,000 Puzzles
+- **Unique relation novelty drops rapidly:** `500 → 1,000` added `+1,709` unique `relation_id`s (`90.3%` new per slot); `1,000 → 2,000` added `+2,870` (`71.8%`); `2,000 → 3,000` added `+2,388` (`59.7%`); `3,000 → 4,000` added only `+1,966` (`49.2%`, i.e., over half of new group slots reuse an existing relation).
+- **The model is no longer data-starved — it is representation/feature-bound:** The train–val gap collapsed from **`+0.575` (`500`)** to **`+0.448` (`1,000`) → `+0.235` (`2,000`) → `+0.100` (`3,000`) → `+0.078` (`4,000`)**, while `best_val_loss` flattened (`2.0911` at `3k` vs `2.1005` at `4k`) and zero-shot NYT `test` plateaued from `1k–4k` (`1.719–1.752` mean groups).
+- **Recommendation:** Do **not** spend compute generating `6k–10k+` more puzzles from the current graph and 15 edge channels yet. Prioritize higher-leverage axes first: (1) full `1,210`-puzzle NYT zero-shot eval (drops SE from `±4.2 pts` to `±1.3 pts`) + multi-seed stability, (2) domain-invariant edge channels (`include_phonetics`, `include_letter_edits`, `include_concept_witnesses`), and (3) `Qwen/Qwen3-Embedding-8B` (`4096-d`) or `BoardGINE` + `Qwen3-Embedding-4B`.
+
+---
+
 ## Key Takeaways & Next Steps
 
 1. **Best current zero-shot recipe:** `StandaloneCandidateGINE` + `Qwen/Qwen3-Embedding-4B` (`30.6%` / `1.736` on NYT `test`, **`+8.3 pts`** over the old in-domain NYT-trained `0.6B` baseline without training on a single NYT puzzle).
-2. **Where to push next (still keeping NYT strictly held-out):**
-   - **Evaluate `gine-qwen4b-15e` on the full `1,210`-puzzle NYT archive** (and verify multi-seed stability across 3 seeds).
-   - **Test `Qwen/Qwen3-Embedding-8B` (`4096-d`)** or **`BoardGINE` + `Qwen3-Embedding-4B`**.
+2. **Data scaling has saturated at `~3,000–4,000` puzzles** for the fixed 15-edge `StandaloneCandidateGINE` + `Qwen3-Embedding-4B` (generalization gap down to `+0.08`, NYT `test` plateaued at `1.719–1.752` mean groups across `1k–4k`).
+3. **Where to push next (still keeping NYT strictly held-out):**
+   - **Evaluate `gine-qwen4b-scale-{1000,2000,3000}` and `gine-qwen4b-15e` on the full `1,210`-puzzle NYT archive** (and verify multi-seed stability across 3 seeds).
    - **Add domain-invariant edge channels** (`include_phonetics`, `include_letter_edits`, `include_concept_witnesses`) on `StandaloneCandidateGINE` + `4B` to further boost Purple/wordplay.
-   - **Scale synthetic training data** beyond `4,000` puzzles — now that `4B` embeddings push `GINE` to `30.6%`, data scaling and extra invariant edges are the highest-leverage levers.
+   - **Test `Qwen/Qwen3-Embedding-8B` (`4096-d`)** or **`BoardGINE` + `Qwen3-Embedding-4B`**.
 
 ## Reproduction Commands & Artifacts
 
 - Local checkpoints (ignored by git):
   - `weights/arch-eval/gine-qwen4b-15e/model.pt` (`sha256=14f8f28947df...`)
+  - `weights/arch-eval/gine-qwen4b-scale-0500/model.pt` (`sha256=ea2f7c1ec7b6...`)
+  - `weights/arch-eval/gine-qwen4b-scale-1000/model.pt` (`sha256=d73b1c74fbbd...`)
+  - `weights/arch-eval/gine-qwen4b-scale-2000/model.pt` (`sha256=a97f0d630cbc...`)
+  - `weights/arch-eval/gine-qwen4b-scale-3000/model.pt` (`sha256=00803609bbca...`)
   - `weights/arch-eval/rgt-board-qwen4b-15e/model.pt` (`sha256=65fb92ed7bf5...`)
   - `weights/arch-eval/mst-qwen4b-only/model.pt` (`sha256=b2744e464b0a...`)
 - Commands:
@@ -160,4 +203,19 @@ All models below were trained strictly on `4,000` `full-v1` synthetic puzzles an
     --lr 0.0005 --weight-decay 0.05 --warmup-steps 200 --cosine-lr \
     --updates 4800 --eval-every 300 \
     --output-dir weights/arch-eval/mst-qwen4b-only
+
+  # Synthetic data scaling curve (stratified nested, --cache-only skips 7.5 GiB encoder load)
+  # Use (N=500: --updates 3600 --eval-every 150), (N=1000: --updates 4500 --eval-every 150),
+  # (N=2000,3000: --updates 6000 --eval-every 300)
+  nix develop -c uv run python scripts/eval_synthetic_gine.py \
+    --embedding-model Qwen/Qwen3-Embedding-4B \
+    --embedding-revision 5cf2132abc99cad020ac570b19d031efec650f2b \
+    --cache-only \
+    --model-class StandaloneCandidateGINE \
+    --train-json data/datasets/full-v1/train/puzzles.json \
+    --max-train-puzzles 2000 --subsample-seed 42 \
+    --val-json data/datasets/pilot-v1/val/puzzles.json \
+    --eval-val-games --eval-nyt-split test \
+    --batch-size 16 --updates 6000 --eval-every 300 \
+    --output-dir weights/arch-eval/gine-qwen4b-scale-2000
   ```

@@ -15,6 +15,7 @@ from nyt_connections_solver.data_loader import (
     SYNTHETIC_TIER_ORDER,
     load_synthetic_connections,
     make_state_loaders,
+    subsample_synthetic_puzzles,
 )
 
 
@@ -23,9 +24,10 @@ class DummyEmbedder:
         return torch.arange(len(words) * 4, dtype=torch.float32).view(len(words), 4)
 
 
-def _sample_puzzle(offset=0):
+def _sample_puzzle(offset=0, difficulty_band='low'):
     return {
         'board': [f'w{offset}_{i}' for i in range(16)],
+        'difficulty_band': difficulty_band,
         'groups': [
             {
                 'tier': 'yellow',
@@ -105,6 +107,57 @@ class SyntheticDataLoaderTests(unittest.TestCase):
             bad_tier.write_text(json.dumps([dup_tier]), encoding='utf-8')
             with self.assertRaises(ValueError):
                 load_synthetic_connections(bad_tier)
+
+    def test_stratified_nested_subsampling_preserves_band_ratios_and_nesting(self):
+        from collections import Counter
+
+        counts = {'low': 50, 'medium': 70, 'hard': 60, 'very_hard': 20}
+        buckets = {}
+        offset = 0
+        for band in ('low', 'medium', 'hard', 'very_hard'):
+            buckets[band] = []
+            for _ in range(counts[band]):
+                buckets[band].append(_sample_puzzle(offset, difficulty_band=band))
+                offset += 1
+        # Interleave round-robin like full-v1/train/puzzles.json.
+        puzzles = []
+        max_len = max(len(v) for v in buckets.values())
+        for i in range(max_len):
+            for band in ('low', 'medium', 'hard', 'very_hard'):
+                if i < len(buckets[band]):
+                    puzzles.append(buckets[band][i])
+
+        sizes = (20, 37, 40, 73, 100, 150, 200)
+        selected_sets = {}
+        for n in sizes:
+            sub = subsample_synthetic_puzzles(puzzles, n, seed=42)
+            self.assertEqual(len(sub), n)
+            selected_sets[n] = {tuple(p['board']) for p in sub}
+            band_counts = Counter(p['difficulty_band'] for p in sub)
+            if n == 20:
+                self.assertEqual(dict(band_counts), {'low': 5, 'medium': 7, 'hard': 6, 'very_hard': 2})
+            elif n == 40:
+                self.assertEqual(dict(band_counts), {'low': 10, 'medium': 14, 'hard': 12, 'very_hard': 4})
+            elif n == 100:
+                self.assertEqual(dict(band_counts), {'low': 25, 'medium': 35, 'hard': 30, 'very_hard': 10})
+            elif n == 150:
+                self.assertEqual(sum(band_counts.values()), 150)
+                self.assertEqual(band_counts['very_hard'], 15)
+                self.assertEqual(band_counts['hard'], 45)
+                self.assertIn(band_counts['low'], (37, 38))
+                self.assertIn(band_counts['medium'], (52, 53))
+
+        for smaller, larger in zip(sizes, sizes[1:]):
+            self.assertTrue(selected_sets[smaller].issubset(selected_sets[larger]))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / 'interleaved.json'
+            path.write_text(json.dumps(puzzles), encoding='utf-8')
+            frame = load_synthetic_connections(path, max_puzzles=40, subsample_seed=42)
+            self.assertEqual(frame['date'].nunique(), 40)
+            self.assertEqual(len(frame), 160)
+            with self.assertRaises(ValueError):
+                load_synthetic_connections(path, max_puzzles=0)
 
     def test_loads_pilot_val_if_present(self):
         pilot_val = ROOT / 'data/datasets/pilot-v1/val_silver_plus.json'
