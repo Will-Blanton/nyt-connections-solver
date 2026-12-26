@@ -6,6 +6,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 from time import perf_counter
@@ -28,7 +29,7 @@ from nyt_connections_solver.evaluation.search import Puzzle
 from nyt_connections_solver.feedback_search import FeedbackSearchHarness
 from nyt_connections_solver.graph_features import build_graph_features
 from nyt_connections_solver.harness import SearchHarness
-from nyt_connections_solver.models import SetTransformer
+from nyt_connections_solver.models import ModernSetTransformer, SetTransformer
 from nyt_connections_solver.training import (
     build_model,
     candidate_artifacts,
@@ -43,12 +44,15 @@ COLORS = ('purple', 'blue', 'green', 'yellow')
 
 
 def build_experiment_model(model_class: str, model_config: dict, group_idx: torch.Tensor, seed: int):
-    """Instantiate either StandaloneCandidateGINE or a pure node-based SetTransformer."""
+    """Instantiate StandaloneCandidateGINE, SetTransformer, or ModernSetTransformer."""
     if model_class == 'StandaloneCandidateGINE':
         return build_model(model_config, group_idx, seed)
     if model_class == 'SetTransformer':
         seed_everything(seed)
         return SetTransformer(group_idx=group_idx, **model_config)
+    if model_class == 'ModernSetTransformer':
+        seed_everything(seed)
+        return ModernSetTransformer(group_idx=group_idx, **model_config)
     raise ValueError(f'Unsupported model_class: {model_class}')
 
 
@@ -142,6 +146,8 @@ def train_with_val_selection(
     grad_accum=1,
     use_amp=False,
     grad_clip=1.0,
+    warmup_steps=0,
+    cosine_lr=False,
 ):
     """Train on mixed 2/3/4-group states and keep the lowest validation-loss checkpoint."""
     schedule = mixed_state_schedule(seed, updates)
@@ -152,6 +158,13 @@ def train_with_val_selection(
         lr=lr,
         weight_decay=weight_decay,
     )
+    def _lr_for_step(step_num: int) -> float:
+        if warmup_steps > 0 and step_num <= warmup_steps:
+            return lr * (step_num / warmup_steps)
+        if not cosine_lr:
+            return lr
+        progress = (step_num - warmup_steps) / max(1, updates - warmup_steps)
+        return lr * (0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * min(1.0, progress))))
     amp_enabled = use_amp and device.type == 'cuda'
     scaler = torch.amp.GradScaler(device.type, enabled=(device.type == 'cuda' and not amp_enabled))
     labels = {s: {k: v.to(device) for k, v in a.items()} for s, a in artifacts.items()}
@@ -166,6 +179,9 @@ def train_with_val_selection(
     started = perf_counter()
 
     for step, size in enumerate(schedule, 1):
+        cur_lr = _lr_for_step(step)
+        for group in optimizer.param_groups:
+            group['lr'] = cur_lr
         model.train()
         optimizer.zero_grad(set_to_none=True)
         step_loss = 0.0
@@ -312,16 +328,21 @@ def main():
     parser.add_argument('--eval-nyt-split', choices=('test', 'all', 'both', 'none'), default='test')
     parser.add_argument('--eval-val-games', action='store_true',
                         help='Also run full feedback-search game eval on --val-json')
-    parser.add_argument('--model-class', choices=('StandaloneCandidateGINE', 'SetTransformer'),
+    parser.add_argument('--model-class',
+                        choices=('StandaloneCandidateGINE', 'SetTransformer', 'ModernSetTransformer'),
                         default='StandaloneCandidateGINE')
     parser.add_argument('--attn-width', type=int, default=256)
     parser.add_argument('--attn-layers', type=int, default=2)
+    parser.add_argument('--subset-layers', type=int, default=1)
     parser.add_argument('--attn-heads', type=int, default=8)
+    parser.add_argument('--pair-heads', type=int, default=8)
     parser.add_argument('--lin-layers', type=int, default=2)
     parser.add_argument('--lin-width', type=int, default=256)
     parser.add_argument('--dropout', type=float, default=0.1)
     parser.add_argument('--lr', type=float)
     parser.add_argument('--weight-decay', type=float)
+    parser.add_argument('--warmup-steps', type=int, default=0)
+    parser.add_argument('--cosine-lr', action='store_true', help='Use warmup + cosine LR decay')
     parser.add_argument('--grad-accum', type=int, default=1)
     parser.add_argument('--amp', action='store_true', help='Use bfloat16 autocast on CUDA')
     parser.add_argument('--output-dir', type=Path, required=True)
@@ -434,7 +455,7 @@ def main():
 
     if args.model_class == 'StandaloneCandidateGINE':
         model_config = dict(config['model_config'])
-    else:
+    elif args.model_class == 'SetTransformer':
         model_config = {
             'in_dim': config['model_config']['in_dim'],
             'lin_layers': args.lin_layers,
@@ -443,6 +464,17 @@ def main():
             'attn_width': args.attn_width,
             'attn_heads': args.attn_heads,
             'dropout': args.dropout,
+        }
+    else:
+        model_config = {
+            'in_dim': config['model_config']['in_dim'],
+            'attn_width': args.attn_width,
+            'attn_layers': args.attn_layers,
+            'subset_layers': args.subset_layers,
+            'attn_heads': args.attn_heads,
+            'lin_width': args.lin_width,
+            'dropout': args.dropout,
+            'pair_heads': args.pair_heads,
         }
 
     run_meta = {
@@ -555,6 +587,8 @@ def main():
             uses_edges=uses_edges,
             grad_accum=args.grad_accum,
             use_amp=args.amp,
+            warmup_steps=args.warmup_steps,
+            cosine_lr=args.cosine_lr,
         )
     else:
         if not uses_edges or args.grad_accum != 1 or args.amp:

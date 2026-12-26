@@ -375,3 +375,125 @@ class SetTransformer(torch.nn.Module):
         x = x.view(B, num_groups, D)
 
         return self.scorer(x)  # (B, num_groups, 1)
+
+
+class PreLNTransformerBlock(nn.Module):
+    """Pre-LN self-attention block with 2-layer GELU FFN and zero attention-weight dropout."""
+
+    def __init__(self, dim: int, heads: int, *, ffn_mult: int = 2, dropout: float = 0.1):
+        super().__init__()
+        self.norm1 = nn.LayerNorm(dim)
+        self.attn = nn.MultiheadAttention(dim, num_heads=heads, batch_first=True, dropout=0.0)
+        self.attn_drop = nn.Dropout(dropout) if dropout > 0 else nn.Identity()
+        self.norm2 = nn.LayerNorm(dim)
+        hidden = dim * ffn_mult
+        self.ffn = nn.Sequential(
+            nn.Linear(dim, hidden),
+            nn.GELU(),
+            nn.Dropout(dropout) if dropout > 0 else nn.Identity(),
+            nn.Linear(hidden, dim),
+            nn.Dropout(dropout) if dropout > 0 else nn.Identity(),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = self.norm1(x)
+        x = x + self.attn_drop(self.attn(h, h, h, need_weights=False)[0])
+        return x + self.ffn(self.norm2(x))
+
+
+class ModernSetTransformer(nn.Module):
+    """Order-invariant SetTransformer with Pre-LN blocks, coherence pooling, and board contrast."""
+
+    def __init__(
+        self,
+        in_dim: int,
+        group_idx: torch.Tensor,
+        *,
+        attn_width: int = 256,
+        attn_layers: int = 2,
+        subset_layers: int = 1,
+        attn_heads: int = 8,
+        lin_width: int = 256,
+        dropout: float = 0.1,
+        pair_heads: int = 8,
+    ):
+        super().__init__()
+        if attn_width % pair_heads != 0:
+            raise ValueError("attn_width must be divisible by pair_heads")
+        self.attn_width = attn_width
+        self.pair_heads = pair_heads
+        self.input_norm = nn.LayerNorm(in_dim)
+        self.proj = nn.Sequential(
+            nn.Linear(in_dim, attn_width),
+            nn.GELU(),
+            nn.LayerNorm(attn_width),
+        )
+        self.full_encoder = nn.ModuleList([
+            PreLNTransformerBlock(attn_width, attn_heads, dropout=dropout)
+            for _ in range(attn_layers)
+        ])
+        self.grouper = Grouper(group_idx)
+        self.subset_encoder = nn.ModuleList([
+            PreLNTransformerBlock(attn_width, attn_heads, dropout=dropout)
+            for _ in range(subset_layers)
+        ])
+        self.raw_pair_proj = nn.Linear(attn_width, attn_width, bias=False)
+        self.ctx_pair_proj = nn.Linear(attn_width, attn_width, bias=False)
+
+        readout_in = attn_width * 4 + pair_heads * 6
+        self.readout_norm = nn.LayerNorm(readout_in)
+        self.scorer = nn.Sequential(
+            nn.Linear(readout_in, lin_width),
+            nn.GELU(),
+            nn.Dropout(dropout) if dropout > 0 else nn.Identity(),
+            nn.Linear(lin_width, SCORER_OUTPUT_DIM),
+        )
+
+    def _pairwise_coherence(self, quartets: torch.Tensor, proj: nn.Linear) -> torch.Tensor:
+        """Compute permutation-invariant (mean, min, weakest-word-mean) cosine stats per subspace."""
+        # quartets: (B, C, 4, D)
+        B, C, G, D = quartets.shape
+        H = self.pair_heads
+        z = proj(quartets).view(B, C, G, H, D // H)
+        z = nn.functional.normalize(z, dim=-1, eps=1e-6)
+        # sim: (B, C, H, 4, 4)
+        sim = torch.einsum("bcghd,bckhd->bchgk", z, z)
+        diag = torch.eye(G, device=sim.device, dtype=torch.bool)
+        off_zero = sim.masked_fill(diag[None, None, None], 0.0)
+        off_inf = sim.masked_fill(diag[None, None, None], float("inf"))
+        pair_mean = off_zero.sum(dim=(-2, -1)) / (G * (G - 1))
+        pair_min = off_inf.amin(dim=(-2, -1))
+        weakest_word = (off_zero.sum(dim=-1) / (G - 1)).amin(dim=-1)
+        return torch.cat([pair_mean, pair_min, weakest_word], dim=-1)  # (B, C, 3 * H)
+
+    def forward(self, x: torch.Tensor, group_idx: torch.Tensor | None = None) -> torch.Tensor:
+        B, N, _ = x.shape
+        raw = self.proj(self.input_norm(x))  # (B, N, D)
+        board = raw
+        for block in self.full_encoder:
+            board = block(board)
+
+        idx = self.grouper.idx if group_idx is None else group_idx.to(x.device)
+        raw_q = self.grouper(raw, group_idx=idx)      # (B, C, 4, D)
+        board_q = self.grouper(board, group_idx=idx)  # (B, C, 4, D)
+
+        # O(1) mean of the remaining (N - 4) board words for each quartet.
+        board_sum = board.sum(dim=1, keepdim=True)    # (B, 1, D)
+        rest_mean = (board_sum - board_q.sum(dim=2)) / max(1, N - board_q.shape[2])
+
+        B, C, G, D = board_q.shape
+        h = board_q.reshape(B * C, G, D)
+        for block in self.subset_encoder:
+            h = block(h)
+        h = h.reshape(B, C, G, D)
+
+        h_mean = h.mean(dim=2)
+        h_std = (h - h_mean.unsqueeze(2)).pow(2).mean(dim=2).add(1e-5).sqrt()
+        h_max = h.amax(dim=2)
+        contrast = h_mean - rest_mean
+
+        raw_stats = self._pairwise_coherence(raw_q, self.raw_pair_proj)
+        ctx_stats = self._pairwise_coherence(h, self.ctx_pair_proj)
+
+        features = torch.cat([h_mean, h_std, h_max, contrast, raw_stats, ctx_stats], dim=-1)
+        return self.scorer(self.readout_norm(features))  # (B, C, 1)
