@@ -648,3 +648,110 @@ class RelationalGraphTransformer(nn.Module):
         )
         pooled = torch.cat([h.mean(dim=2), h.amax(dim=2), rel_summary], dim=-1)
         return self.scorer(self.readout_norm(pooled))  # (B, C, 1)
+
+
+class BoardGINE(nn.Module):
+    """Board-global + candidate-local additive GINE with internal-vs-external edge contrast.
+
+    Preserves StandaloneCandidateGINE's transfer-friendly additive ReLU(h_j + W_e e_ij)
+    inductive bias (no bilinear Q*K^T attention) while adding:
+      1. Mean-normalized board-level GINE message passing across all N remaining words
+         (scale-invariant across 8/12/16-word states).
+      2. Domain-invariant internal-vs-external pairwise edge summary (3-of-4 trap +
+         5-for-4 bridge margin detector).
+    """
+
+    def __init__(
+        self,
+        in_dim: int,
+        group_idx: torch.Tensor,
+        *,
+        edge_dim: int = 15,
+        projection_width: int = 256,
+        edge_hidden: int = 64,
+        board_layers: int = 1,
+        gine_layers: int = 3,
+        edge_summary_width: int = 64,
+        readout_width: int = 64,
+        dropout: float = 0.0,
+    ):
+        super().__init__()
+        self.edge_dim = edge_dim
+        self.board_layers = board_layers
+        self.input_norm = nn.LayerNorm(in_dim)
+        self.proj = nn.Sequential(nn.Linear(in_dim, projection_width), nn.ReLU())
+
+        # Mean-normalized board-level additive GINE layers (operates on all N board words).
+        self.board_node_proj = nn.Linear(projection_width, edge_hidden) if board_layers > 0 else None
+        self.board_edge_projs = nn.ModuleList([
+            nn.Linear(edge_dim, edge_hidden, bias=False) for _ in range(board_layers)
+        ])
+        self.board_updates = nn.ModuleList([
+            nn.Sequential(
+                nn.Linear(edge_hidden, edge_hidden), nn.ReLU(),
+                nn.Dropout(dropout) if dropout > 0 else nn.Identity(),
+                nn.Linear(edge_hidden, edge_hidden), nn.ReLU(),
+            )
+            for _ in range(board_layers)
+        ])
+        self.board_eps = nn.Parameter(torch.zeros(board_layers)) if board_layers > 0 else None
+        self.board_to_proj = nn.Linear(edge_hidden, projection_width) if board_layers > 0 else None
+        if self.board_to_proj is not None:
+            # Start near StandaloneCandidateGINE and smoothly turn on board context.
+            nn.init.zeros_(self.board_to_proj.weight)
+            nn.init.zeros_(self.board_to_proj.bias)
+
+        from .models import Grouper
+        self.grouper = Grouper(group_idx)
+        self.edge_encoder = CandidateGINE(
+            projection_width, edge_dim, hidden=edge_hidden, layers=gine_layers, dropout=dropout
+        )
+        self.edge_summary_encoder = (
+            nn.Sequential(
+                nn.Linear(edge_dim * 6, edge_summary_width), nn.ReLU(),
+                nn.Dropout(dropout) if dropout > 0 else nn.Identity(),
+                nn.Linear(edge_summary_width, edge_summary_width), nn.ReLU(),
+            )
+            if edge_summary_width > 0
+            else None
+        )
+        readout_in = edge_hidden * 2 + (edge_summary_width if edge_summary_width > 0 else 0)
+        self.group_readout = nn.Sequential(
+            nn.Linear(readout_in, readout_width),
+            nn.ReLU(),
+            nn.Dropout(dropout) if dropout > 0 else nn.Identity(),
+            nn.Linear(readout_width, 1),
+        )
+
+    def forward(self, x: torch.Tensor, group_idx: torch.Tensor | None = None, edge_features: torch.Tensor | None = None):
+        B, N, _ = x.shape
+        if edge_features is None or edge_features.shape != (B, N, N, self.edge_dim):
+            raise ValueError("Expected complete pairwise edge_features (B, N, N, edge_dim)")
+        words = self.proj(self.input_norm(x))  # (B, N, D_proj)
+        if self.board_layers > 0:
+            hb = self.board_node_proj(words)  # (B, N, H)
+            diag = torch.eye(N, device=x.device, dtype=torch.bool)
+            denom = max(1, N - 1)
+            for layer, (ep, upd) in enumerate(zip(self.board_edge_projs, self.board_updates)):
+                msgs = torch.relu(hb.unsqueeze(-3) + ep(edge_features))
+                msgs = msgs.masked_fill(diag[None, :, :, None], 0.0)
+                hb = upd((1.0 + self.board_eps[layer]) * hb + msgs.sum(dim=-2) / denom)
+            words = words + self.board_to_proj(hb)
+
+        idx = self.grouper.idx if group_idx is None else group_idx.to(x.device)
+        candidates = self.grouper(words, group_idx=idx)  # (B, C, 4, D_proj)
+        q_edges = edge_features[:, idx[:, :, None], idx[:, None, :], :]  # (B, C, 4, 4, E)
+        B, C, G, D = candidates.shape
+        pooled = self.edge_encoder(
+            candidates.reshape(B * C, G, D),
+            q_edges.reshape(B * C, G, G, self.edge_dim),
+        ).reshape(B, C, -1)
+
+        if self.edge_summary_encoder is not None:
+            summary = self.edge_summary_encoder(
+                RelationalGraphTransformer._internal_external_summary(
+                    edge_features, idx, include_external=True
+                )
+            )
+            pooled = torch.cat([pooled, summary], dim=-1)
+        return self.group_readout(pooled)  # (B, C, 1)

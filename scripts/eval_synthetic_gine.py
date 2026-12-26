@@ -28,7 +28,7 @@ from nyt_connections_solver.evaluation.feedback import evaluate_feedback_games
 from nyt_connections_solver.evaluation.search import Puzzle
 from nyt_connections_solver.feedback_search import FeedbackSearchHarness
 from nyt_connections_solver.graph_features import build_graph_features
-from nyt_connections_solver.graph_models import RelationalGraphTransformer
+from nyt_connections_solver.graph_models import BoardGINE, RelationalGraphTransformer
 from nyt_connections_solver.harness import SearchHarness
 from nyt_connections_solver.models import ModernSetTransformer, SetTransformer
 from nyt_connections_solver.node_features import MultiModalNodeFeatures
@@ -43,13 +43,16 @@ from nyt_connections_solver.training import (
 )
 
 COLORS = ('purple', 'blue', 'green', 'yellow')
-EDGE_MODEL_CLASSES = {'StandaloneCandidateGINE', 'RelationalGraphTransformer'}
+EDGE_MODEL_CLASSES = {'StandaloneCandidateGINE', 'BoardGINE', 'RelationalGraphTransformer'}
 
 
 def build_experiment_model(model_class: str, model_config: dict, group_idx: torch.Tensor, seed: int):
-    """Instantiate StandaloneCandidateGINE, RelationalGraphTransformer, SetTransformer, or ModernSetTransformer."""
+    """Instantiate StandaloneCandidateGINE, BoardGINE, RelationalGraphTransformer, or SetTransformers."""
     if model_class == 'StandaloneCandidateGINE':
         return build_model(model_config, group_idx, seed)
+    if model_class == 'BoardGINE':
+        seed_everything(seed)
+        return BoardGINE(group_idx=group_idx, **model_config)
     if model_class == 'RelationalGraphTransformer':
         seed_everything(seed)
         return RelationalGraphTransformer(group_idx=group_idx, **model_config)
@@ -335,7 +338,7 @@ def main():
     parser.add_argument('--eval-val-games', action='store_true',
                         help='Also run full feedback-search game eval on --val-json')
     parser.add_argument('--model-class',
-                        choices=('StandaloneCandidateGINE', 'RelationalGraphTransformer',
+                        choices=('StandaloneCandidateGINE', 'BoardGINE', 'RelationalGraphTransformer',
                                  'SetTransformer', 'ModernSetTransformer'),
                         default='StandaloneCandidateGINE')
     parser.add_argument('--attn-width', type=int, default=256)
@@ -474,6 +477,18 @@ def main():
 
     if args.model_class == 'StandaloneCandidateGINE':
         model_config = dict(config['model_config'])
+    elif args.model_class == 'BoardGINE':
+        model_config = {
+            'in_dim': config['model_config']['in_dim'],
+            'edge_dim': config['model_config']['edge_dim'],
+            'projection_width': config['model_config']['projection_width'],
+            'edge_hidden': config['model_config']['edge_hidden'],
+            'board_layers': args.attn_layers,
+            'gine_layers': config['model_config']['gine_layers'],
+            'edge_summary_width': 64,
+            'readout_width': config['model_config']['readout_width'],
+            'dropout': args.dropout,
+        }
     elif args.model_class == 'RelationalGraphTransformer':
         model_config = {
             'in_dim': config['model_config']['in_dim'],
