@@ -209,14 +209,17 @@ class GraphConnectionsDataset(ConnectionsDataset):
 
 
 def make_state_loaders(puzzle_df, word_embedder, vectorizer, batch_size, shuffle=True,
-                       feature_builder=None, *, edge_providers=None, cache=None):
-    """Materialize full boards once across all 2/3/4-group datasets."""
+                       feature_builder=None, *, edge_providers=None, cache=None, sizes=(2, 3, 4)):
+    """Materialize full boards once across requested state sizes (default: 2/3/4 groups)."""
+    sizes = tuple(sizes)
+    if not sizes or any(s not in (1, 2, 3, 4) for s in sizes):
+        raise ValueError('sizes must be a nonempty subset of (1, 2, 3, 4)')
     builder = (edge_providers if isinstance(edge_providers, EdgeFeatureComposer)
                else EdgeFeatureComposer(edge_providers, cache=cache) if edge_providers is not None else None)
     boards = ConnectionsDataset.prepare(puzzle_df, word_embedder, vectorizer, feature_builder, builder)
     dataset_class = GraphConnectionsDataset if builder is not None else ConnectionsDataset
     datasets = {size: dataset_class(puzzle_df, num_sets_remaining=size, prepared_boards=boards)
-                for size in (2, 3, 4)}
+                for size in sizes}
     loaders = {size: DataLoader(dataset, batch_size=batch_size, shuffle=shuffle,
                                collate_fn=collate_keep_wordlists) for size, dataset in datasets.items()}
     return datasets, loaders

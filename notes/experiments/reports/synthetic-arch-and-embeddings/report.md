@@ -26,6 +26,7 @@
 6. **Peel-Off Plackett–Luce (`peel_off_plackett_luce`) calibrated secondary groups and pushed NYT 1st-guess past `50%` (`52.9%`):**
    - Replacing `probability_mass_with_floor` with confidence-ordered sequential peel-off (`1820 → 495 → 70`) + exact final 8-word bipartition sum loss (`bipart_weight=0.25`) lowered `DisjointComplementGINE`'s dominant-group share (`83.0% → 80.7%` `comb`, `82.6% → 78.9%` `full`), pushed **Synthetic `val` to a new high of `57.2%` (`83/145`, `2.772g`, `66.2%` 1st-guess)**, and pushed **zero-shot NYT `test` 1st-guess to `52.9%` (`64/121` — over half of real NYT boards solved on turn 1, `+17.4 pts` over the NYT-trained `0.6B` baseline)**.
    - On `disjoint-comb`, Plackett–Luce lifted NYT `test` **`+5.8 pts` (`24.0% → 29.8%`, `full_board`)** and **`+2.5 pts` (`28.1% → 30.6%`, `current_board`, `55.0%` `1st_ok → solve`)**; on `StandaloneCandidateGINE`, `wit26-local-pl` tied **`33.9%` (`41/121`)** while setting the highest `1st_ok → solve` conversion (**`55.9%`**) and lifting Synthetic `val` (`53.1% → 53.8%`, `2.600g → 2.703g`).
+   - Full-board-only (`16w`, no `8`/`12w` sub-states) peel-off on `StandaloneCandidateGINE` pushed Synthetic `val` even higher (**`57.2%`, `83/145`, `hard 38.2%`, `very_hard 40.0%`, `Purple 58.6%`** without bipartition), **but** dropped zero-shot NYT `test` (`33.9% → 30.6%` with `bp=0.25`, `28.1%` with `bp=0.0`), showing that both **mixed `2g/3g/4g` sub-states** and the **`bipart=0.25` 8-word split term** aid NYT transfer.
 
 ---
 
@@ -300,6 +301,19 @@ All 5 arms match `gine-qwen4b-15e` identically (`4,000` `full-v1` synthetic trai
 | **`disj-full-pl` (`current_board`)** | 67.5% | 68.6% | 32.4% | 35.0% | **100%** | 62.1% | **50.7%** | **40.0%** |
 | **`disj-full-pl` (`path`)** | 65.0% | 66.7% | 29.4% | 30.0% | **100%** | 63.8% | 44.9% | 33.3% |
 
+### Full-Board-Only (`16w`, No `8`/`12w` Sub-States) Peel-Off Ablation (`StandaloneCandidateGINE`, `witnesses-26e`)
+
+Added `--full-board-only` (`sizes=(4,)` in `make_state_loaders`) to test whether peel-off masking over full `16`-word boards replaces `2g/3g/4g` sub-state sampling for strictly quartet-local `StandaloneCandidateGINE` (`bipart_weight=0.25` vs `0.0`).
+
+| Arm | States | `bipart_w` | Best Update | `4g` `val_loss` | `dom_share` | `med_rank g_(1)..g_(4)` | Syn `val` (`145`) | Syn `hard / very_hard` | NYT `test` (`121`) | NYT Groups | NYT 1st | `conv` | NYT `[0,1,2,4]` | `W / L` vs `pl-mix` |
+|---|---|---:|---:|---:|---:|---|---:|---|---:|---:|---:|---:|---|---|
+| **`wit26-pm` (mixed)** | `2/3/4g` | — | `4500/6000` | 2.208 | 87.1% | `[1, 17, 148, 844]` | 53.1% (`2.600g`) | 35.3% / 30.0% | **33.9% (`41`)** | **1.909** | 47.9% | 53.4% | `[29, 35, 16, 41]` | `+5 / -5` |
+| **`wit26-pl` (mixed)** | `2/3/4g` | `0.25` | `5700/6000` | 3.163 | 88.2% | `[1, 20, 157, 916]` | 53.8% (`2.703g`) | 32.4% / 25.0% | **33.9% (`41`)** | 1.876 | **48.8%** | **55.9%** | `[31, 35, 14, 41]` | — |
+| **`wit26-pl` (`4g`-only)** | `4g` | `0.25` | `5700/6000` | 3.115 | 86.7% | `[1, 19, 177, 928]` | 55.2% (`2.759g`) | 32.4% / 35.0% | 30.6% (`37`) | 1.835 | 46.3% | 48.2% | `[33, 28, 23, 37]` | `+4 / -8` |
+| **`wit26-pl` (`4g`, no bp)** | `4g` | `0.00` | `5700/6000` | 2.544 | 87.7% | `[1, 19, 195, 996]` | **57.2% (`2.772g`)** | **38.2% / 40.0%** | 28.1% (`34`) | 1.752 | 47.1% | 49.1% | `[32, 34, 21, 34]` | `+1 / -8` |
+
+*Takeaway: `4g`-only peel-off tied our all-time-high Synthetic `val` (`57.2%`, `83/145`, `hard 38.2%`, `very_hard 40.0%`, `Purple 58.6%`), **but** both dropping `2g/3g` sub-states (`-3.3 pts` NYT, `h[2]: 14 → 23`) and dropping `bipart_weight=0.25` (`-2.5 pts` NYT) hurt zero-shot NYT transfer. Random `8`- and `12`-word sub-boards force `StandaloneCandidateGINE` to score hard remaining `{Blue, Purple}` pairs directly rather than leaning on peeled-off easy groups.*
+
 ### Diagnostic Takeaway
 1. **Peel-Off Plackett–Luce directly fixes the `comb` secondary-group drop and creates a clean turn-1 vs. follow-up complementarity:**
    - **`disj-full-pl`** delivers **`57.2%` Syn `val` (`83/145`, `2.772g`, `66.2%` 1st-guess)** and **`52.9%` (`64/121`) zero-shot NYT `test` 1st-guess** (`+17.4 pts` above the NYT-trained `0.6B` baseline!).
@@ -335,6 +349,8 @@ All 5 arms match `gine-qwen4b-15e` identically (`4,000` `full-v1` synthetic trai
   - `weights/arch-eval/disjoint-gine-qwen4b-wit26-comb/model.pt` (`sha256=c8cd98654cf4...`)
   - `weights/arch-eval/disjoint-gine-qwen4b-wit26-full/model.pt` (`sha256=4d490c72487a...`)
   - `weights/arch-eval/gine-qwen4b-wit26-pl/model.pt` (`sha256=e30d4a776570...`)
+  - `weights/arch-eval/gine-qwen4b-wit26-pl-4gonly/model.pt` (`sha256=508114361972...`)
+  - `weights/arch-eval/gine-qwen4b-wit26-pl-nobp-4gonly/model.pt` (`sha256=8035796e5a42...`)
   - `weights/arch-eval/disjoint-gine-qwen4b-wit26-comb-pl/model.pt` (`sha256=0389c93bfff8...`)
   - `weights/arch-eval/disjoint-gine-qwen4b-wit26-full-pl/model.pt` (`sha256=e08a01abd68f...`)
   - `weights/arch-eval/rgt-board-qwen4b-15e/model.pt` (`sha256=65fb92ed7bf5...`)
@@ -459,4 +475,19 @@ All 5 arms match `gine-qwen4b-15e` identically (`4,000` `full-v1` synthetic trai
     --eval-val-games --eval-nyt-split test \
     --batch-size 16 --updates 6000 --eval-every 300 \
     --output-dir weights/arch-eval/disjoint-gine-qwen4b-wit26-full-pl
+
+  # Full-board-only (16w, no 8/12w sub-states) peel-off on StandaloneCandidateGINE
+  nix develop -c uv run python scripts/eval_synthetic_gine.py \
+    --embedding-model Qwen/Qwen3-Embedding-4B \
+    --embedding-revision 5cf2132abc99cad020ac570b19d031efec650f2b \
+    --cache-only \
+    --model-class StandaloneCandidateGINE \
+    --full-board-only \
+    --loss peel_off_plackett_luce --bipart-weight 0.25 \
+    --include-concept-witnesses --include-edit-targets \
+    --train-json data/datasets/full-v1/train/puzzles.json \
+    --val-json data/datasets/pilot-v1/val/puzzles.json \
+    --eval-val-games --eval-nyt-split test \
+    --batch-size 16 --updates 6000 --eval-every 300 \
+    --output-dir weights/arch-eval/gine-qwen4b-wit26-pl-4gonly
   ```

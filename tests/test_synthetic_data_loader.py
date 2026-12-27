@@ -80,6 +80,15 @@ class SyntheticDataLoaderTests(unittest.TestCase):
             self.assertEqual(len(batch4['word_list']), 2)
             self.assertEqual(len(batch4['word_list'][0]), 16)
 
+            datasets4, loaders4 = make_state_loaders(
+                frame, DummyEmbedder(), None, batch_size=2, shuffle=False, sizes=(4,)
+            )
+            self.assertEqual(list(datasets4.keys()), [4])
+            self.assertEqual(len(datasets4[4]), 2)
+            self.assertEqual(list(loaders4.keys()), [4])
+            with self.assertRaises(ValueError):
+                make_state_loaders(frame, DummyEmbedder(), None, batch_size=2, shuffle=False, sizes=())
+
     def test_custom_prefix_and_dict_wrapper(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             path = Path(tmpdir) / 'wrapped.json'

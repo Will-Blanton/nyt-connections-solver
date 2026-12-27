@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import random
 import sys
 from time import perf_counter
 
@@ -360,6 +361,7 @@ def evaluate_state_loss(
     artifacts,
     device,
     *,
+    state_sizes=(2, 3, 4),
     loss_name='probability_mass_with_floor',
     floor_weight=0.1,
     floor_beta=0.1,
@@ -367,11 +369,11 @@ def evaluate_state_loss(
     uses_edges=True,
     use_amp=False,
 ):
-    """Mean state loss averaged equally across 2/3/4-group states."""
+    """Mean state loss averaged equally across requested state sizes."""
     model.eval()
     per_size = {}
     amp_enabled = use_amp and device.type == 'cuda'
-    for size in (2, 3, 4):
+    for size in state_sizes:
         state_art = {k: v.to(device) for k, v in artifacts[size].items()}
         idx = state_art['idx']
         total_loss = 0.0
@@ -400,7 +402,7 @@ def evaluate_state_loss(
             total_loss += loss.item() * bsz
             total_items += bsz
         per_size[size] = total_loss / max(1, total_items)
-    mean_loss = sum(per_size.values()) / 3.0
+    mean_loss = sum(per_size.values()) / max(1, len(per_size))
     return mean_loss, per_size
 
 
@@ -416,6 +418,7 @@ def train_with_val_selection(
     eval_every,
     lr,
     weight_decay,
+    state_sizes=(2, 3, 4),
     loss_name='probability_mass_with_floor',
     floor_weight=0.1,
     floor_beta=0.1,
@@ -427,8 +430,20 @@ def train_with_val_selection(
     warmup_steps=0,
     cosine_lr=False,
 ):
-    """Train on mixed 2/3/4-group states and keep the lowest validation-loss checkpoint."""
-    schedule = mixed_state_schedule(seed, updates)
+    """Train on requested state sizes and keep the lowest validation-loss checkpoint."""
+    state_sizes = tuple(state_sizes)
+    if state_sizes == (2, 3, 4):
+        schedule = mixed_state_schedule(seed, updates)
+    elif len(state_sizes) == 1:
+        schedule = [state_sizes[0]] * updates
+    else:
+        rng = random.Random(seed)
+        schedule = []
+        while len(schedule) < updates:
+            block = list(state_sizes)
+            rng.shuffle(block)
+            schedule.extend(block)
+        schedule = schedule[:updates]
     device = torch.device(device)
     model.to(device)
     optimizer = torch.optim.AdamW(
@@ -445,7 +460,7 @@ def train_with_val_selection(
         return lr * (0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * min(1.0, progress))))
     amp_enabled = use_amp and device.type == 'cuda'
     scaler = torch.amp.GradScaler(device.type, enabled=(device.type == 'cuda' and not amp_enabled))
-    labels = {s: {k: v.to(device) for k, v in a.items()} for s, a in artifacts.items()}
+    labels = {s: {k: v.to(device) for k, v in artifacts[s].items()} for s in state_sizes}
     iterators = {s: iter(loader) for s, loader in train_loaders.items()}
 
     history = []
@@ -512,6 +527,7 @@ def train_with_val_selection(
         if step % eval_every == 0 or step == updates:
             val_loss, val_by_size = evaluate_state_loss(
                 model, val_loaders, artifacts, device,
+                state_sizes=state_sizes,
                 loss_name=loss_name,
                 floor_weight=floor_weight, floor_beta=floor_beta, bipart_weight=bipart_weight,
                 uses_edges=uses_edges, use_amp=use_amp,
@@ -531,9 +547,10 @@ def train_with_val_selection(
             }
             history.append(row)
             marker = ' *' if improved else ''
+            by_size_str = ', '.join(f'{s}g={val_by_size[s]:.3f}' for s in state_sizes)
             print(
                 f"Update {step}/{updates} | train {row['train_loss']:.4f} | "
-                f"val {val_loss:.4f} (2g={val_by_size[2]:.3f}, 3g={val_by_size[3]:.3f}, 4g={val_by_size[4]:.3f}){marker}",
+                f"val {val_loss:.4f} ({by_size_str}){marker}",
                 flush=True,
             )
             running = 0.0
@@ -548,6 +565,7 @@ def train_with_val_selection(
         'best_val_loss': best_val,
         'history': history,
         'state_updates': dict(Counter(schedule)),
+        'state_sizes': list(state_sizes),
         'checkpoint_rule': f'lowest synthetic val {loss_name}',
         'loss': loss_name,
         'floor_weight': floor_weight,
@@ -679,6 +697,8 @@ def main():
     parser.add_argument('--bipart-weight', type=float, default=0.25)
     parser.add_argument('--floor-weight', type=float, default=None)
     parser.add_argument('--floor-beta', type=float, default=None)
+    parser.add_argument('--full-board-only', action='store_true',
+                        help='Train and validate strictly on full 16-word (4-group) boards without 8/12-word sub-states')
     parser.add_argument('--warmup-steps', type=int, default=0)
     parser.add_argument('--cosine-lr', action='store_true', help='Use warmup + cosine LR decay')
     parser.add_argument('--grad-accum', type=int, default=1)
@@ -717,10 +737,16 @@ def main():
         if value is not None:
             training[key] = value
     if not args.eval_checkpoint:
-        if training['updates'] < 3 or training['updates'] % 3:
-            parser.error('--updates must be a positive multiple of 3')
-        if args.eval_every < 3 or args.eval_every % 3:
-            parser.error('--eval-every must be a positive multiple of 3')
+        if args.full_board_only:
+            if training['updates'] < 1:
+                parser.error('--updates must be >= 1')
+            if args.eval_every < 1:
+                parser.error('--eval-every must be >= 1')
+        else:
+            if training['updates'] < 3 or training['updates'] % 3:
+                parser.error('--updates must be a positive multiple of 3')
+            if args.eval_every < 3 or args.eval_every % 3:
+                parser.error('--eval-every must be a positive multiple of 3')
         if args.grad_accum < 1:
             parser.error('--grad-accum must be >= 1')
         if args.max_train_puzzles is not None:
@@ -1026,6 +1052,8 @@ def main():
         'eval_nyt_puzzles': {k: len(v) for k, v in eval_nyt_sets.items()},
         'training': training,
         'loss': args.loss,
+        'full_board_only': args.full_board_only,
+        'state_sizes': [4] if args.full_board_only else [2, 3, 4],
         'bipart_weight': args.bipart_weight if args.loss == 'peel_off_plackett_luce' else 0.0,
         'grad_accum': args.grad_accum,
         'amp': args.amp,
@@ -1052,15 +1080,16 @@ def main():
             min_fragment_length=feature_options.get('min_fragment_length', 3),
         )
 
+    state_sizes = (4,) if args.full_board_only else (2, 3, 4)
     train_datasets, _ = make_state_loaders(
         train_frame, encoder, None, training['batch_size'],
-        shuffle=False, feature_builder=nodes, edge_providers=active_edges,
+        shuffle=False, feature_builder=nodes, edge_providers=active_edges, sizes=state_sizes,
     )
     val_loaders = None
     if val_frame is not None:
         _, val_loaders = make_state_loaders(
             val_frame, encoder, None, training['batch_size'],
-            shuffle=False, feature_builder=nodes, edge_providers=active_edges,
+            shuffle=False, feature_builder=nodes, edge_providers=active_edges, sizes=state_sizes,
         )
     # Pre-warm cache for any NYT eval puzzles so encoder can stay off GPU during training & eval.
     seen_eval = set()
@@ -1108,6 +1137,7 @@ def main():
             eval_every=args.eval_every,
             lr=training['lr'],
             weight_decay=training['weight_decay'],
+            state_sizes=state_sizes,
             loss_name=args.loss,
             floor_weight=training['floor_weight'],
             floor_beta=training['floor_beta'],
@@ -1123,10 +1153,11 @@ def main():
             not uses_edges
             or args.grad_accum != 1
             or args.amp
+            or args.full_board_only
             or args.loss != 'probability_mass_with_floor'
             or (active_edges is not None and active_edges.candidate_feature_channels)
         ):
-            raise ValueError('Fixed training without --val-json currently requires StandaloneCandidateGINE with grad_accum=1, probability_mass_with_floor, and no candidate witness channels')
+            raise ValueError('Fixed training without --val-json currently requires StandaloneCandidateGINE with grad_accum=1, mixed states, probability_mass_with_floor, and no candidate witness channels')
         model, train_summary = train_fixed(
             model,
             train_loaders,
