@@ -23,6 +23,9 @@
 5. **Disjoint-Complement (`4 + Remaining N−4`) Architecture (`DisjointComplementGINE`) crushed `val_loss` and boosted 1st-guess, revealing an over-sharpening / scoring-mode mismatch:**
    - Adding a zero-init combinatorial orphan/cover/swap3/poach residual head (`DisjointComplementGINE`, `witnesses-26e`, `Qwen3-4B`) slashed synthetic `val_loss` from **`1.8794 → 1.2189` (`comb`) / `1.1738` (`full`)**, lifted synthetic `val` 1st-guess **`56.6% → 65.5%`** (`very_hard` **`30.0% → 40.0%`**), and set an **all-time-high `48.8%` (`59/121`) zero-shot NYT `test` 1st-guess**.
    - However, under `full_board` (summing four `16`-word scores), coupled sharp scores hurt multi-turn solves (`24.0%` / `26.4%`). Switching to live residual re-scoring (`--score-mode current_board`, zero retraining) recovered **`+4.1 pts` (`+5` puzzles)** on **both** models (`24.0% → 28.1%`, `26.4% → 30.6%`), highlighting the need for a softer sequential loss (e.g., peel-off Plackett–Luce) or `path`-mode evaluation.
+6. **Peel-Off Plackett–Luce (`peel_off_plackett_luce`) calibrated secondary groups and pushed NYT 1st-guess past `50%` (`52.9%`):**
+   - Replacing `probability_mass_with_floor` with confidence-ordered sequential peel-off (`1820 → 495 → 70`) + exact final 8-word bipartition sum loss (`bipart_weight=0.25`) lowered `DisjointComplementGINE`'s dominant-group share (`83.0% → 80.7%` `comb`, `82.6% → 78.9%` `full`), pushed **Synthetic `val` to a new high of `57.2%` (`83/145`, `2.772g`, `66.2%` 1st-guess)**, and pushed **zero-shot NYT `test` 1st-guess to `52.9%` (`64/121` — over half of real NYT boards solved on turn 1, `+17.4 pts` over the NYT-trained `0.6B` baseline)**.
+   - On `disjoint-comb`, Plackett–Luce lifted NYT `test` **`+5.8 pts` (`24.0% → 29.8%`, `full_board`)** and **`+2.5 pts` (`28.1% → 30.6%`, `current_board`, `55.0%` `1st_ok → solve`)**; on `StandaloneCandidateGINE`, `wit26-local-pl` tied **`33.9%` (`41/121`)** while setting the highest `1st_ok → solve` conversion (**`55.9%`**) and lifting Synthetic `val` (`53.1% → 53.8%`, `2.600g → 2.703g`).
 
 ---
 
@@ -249,13 +252,70 @@ All 5 arms match `gine-qwen4b-15e` identically (`4,000` `full-v1` synthetic trai
 
 ---
 
+## 6. Peel-Off Plackett–Luce Objective (`peel_off_plackett_luce` + Final 8-Word Bipartition Term)
+
+### Design
+- **`peel_off_plackett_luce`** (`src/nyt_connections_solver/training.py`, `--loss peel_off_plackett_luce --bipart-weight 0.25`):
+  - Orders true groups by the model's current scores $g_{(1)} \ge \dots \ge g_{(m)}$ (detached permutation), then at each peel step $t = 0 \dots m-2$ masks out all quartets overlapping already-peeled groups and minimizes conditional softmax loss + `0.1/0.1` floor over surviving disjoint quartets (`1,820 → 495 → 70`).
+  - Adds `0.25 ×` exact 35-bipartition sum cross-entropy on the final 8 words (`g_(m-1) + g_(m)` vs. all 34 wrong splits) to keep the last two groups aligned with board-level partitioning.
+  - All runs match `witnesses-26e` identically (`4,000` `full-v1` synthetic train, `145` zero-leakage `pilot-v1` synthetic `val`, `121` zero-shot NYT `test`, `Qwen/Qwen3-Embedding-4B`, `seed=10`, `batch_size=16`, `updates=6000`, `eval_every=300`, `0` NYT seen).
+
+### Calibration Audit on Synthetic `val` (`145`, `16`-word board, sorted true groups `g_(1)..g_(4)`)
+
+| Checkpoint | Loss | Best Update | Best `val_loss` (`2g / 3g / 4g`) | Mean Prob `g_(1)..g_(4)` | Dom Share | Median Rank `g_(1)..g_(4)` |
+|---|---|---:|---:|---|---:|---|
+| **`wit26-local-pm`** | `prob_mass` | `4500/6000` | 1.8794 (`1.493 / 1.937 / 2.208`) | `[32.7, 2.33, 0.16, 0.01]%` | 87.1% | `[1, 17, 148, 844]` |
+| **`wit26-local-pl`** | `peel_off_pl` | `5700/6000` | 2.5034 (`1.801 / 2.546 / 3.163`) | `[36.8, 2.07, 0.19, 0.01]%` | 88.2% | `[1, 20, 157, 916]` |
+| **`disj-comb-pm`** | `prob_mass` | `4500/6000` | 1.2189 (`1.027 / 1.199 / 1.430`) | `[45.0, 6.13, 1.17, 0.23]%` | 83.0% | `[1, 5, 23, 161]` |
+| **`disj-comb-pl`** | `peel_off_pl` | `5700/6000` | 2.1533 (`1.251 / 2.207 / 3.002`) | `[40.2, 4.79, 0.98, 0.13]%` | 80.7% | `[1, 6, 23, 139]` |
+| **`disj-full-pm`** | `prob_mass` | `6000/6000` | 1.1738 (`0.990 / 1.146 / 1.385`) | `[46.1, 6.24, 1.15, 0.11]%` | 82.6% | `[1, 4, 23, 121]` |
+| **`disj-full-pl`** | `peel_off_pl` | `4200/6000` | 2.1265 (`1.243 / 2.170 / 2.967`) | `[39.8, 6.00, 1.11, 0.15]%` | **78.9%** | `[1, 4, 23, 143]` |
+
+*(Note: `prob_mass` and `peel_off_pl` losses are on different scales and not directly comparable across objectives.)*
+
+### Full Game-Evaluation Comparison (`witnesses-26e`, `Qwen3-Embedding-4B`)
+
+| Model & Search Mode | Syn `val` (`145`) | Syn Groups | Syn 1st | NYT `test` (`121`) | NYT Groups | NYT 1st | `1st_ok → Solve` | NYT `hist [0,1,2,4]` | NYT Y / G / B / P | `W / L` vs `wit26-pm` |
+|---|---:|---:|---:|---:|---:|---:|---:|---|---|---|
+| **`wit26-local-pm` (`full_board`)** | 53.1% (`77`) | 2.600 | 56.6% | **33.9% (`41`)** | **1.909** | 47.9% (`58`) | 53.4% | `[29, 35, 16, 41]` | 62.0 / 49.6 / **42.1** / **37.2** | — |
+| **`wit26-local-pl` (`full_board`)** | 53.8% (`78`) | 2.703 | 59.3% | **33.9% (`41`)** | 1.876 | 48.8% (`59`) | **55.9%** | `[31, 35, 14, 41]` | **62.8** / 47.1 / 41.3 / 36.4 | `+5 / -5` |
+| **`disj-comb-pm` (`full_board`)** | 53.1% (`77`) | 2.703 | 65.5% | 24.0% (`29`) | 1.636 | 47.9% (`58`) | 41.4% | `[31, 40, 21, 29]` | 57.0 / 47.9 / 29.8 / 28.9 | `+4 / -16` |
+| **`disj-comb-pm` (`current_board`)** | 51.0% (`74`) | 2.641 | 65.5% | 28.1% (`34`) | 1.744 | 47.9% (`58`) | 48.3% | `[31, 37, 19, 34]` | 57.0 / 49.6 / 33.9 / 33.9 | `+6 / -13` |
+| **`disj-comb-pl` (`full_board`)** | 50.3% (`73`) | 2.586 | 64.1% | 29.8% (`36`) | 1.843 | 49.6% (`60`) | 51.7% | `[27, 37, 21, 36]` | 61.2 / **50.4** / 38.0 / 34.7 | `+4 / -9` |
+| **`disj-comb-pl` (`current_board`)** | 51.7% (`75`) | 2.628 | 64.1% | 30.6% (`37`) | 1.860 | 49.6% (`60`) | 55.0% | **`[27, 37, 20, 37]`** | 60.3 / 49.6 / 38.8 / **37.2** | `+3 / -7` |
+| **`disj-full-pm` (`full_board`)** | 53.1% (`77`) | 2.697 | 64.1% | 26.4% (`32`) | 1.694 | 48.8% (`59`) | 42.4% | `[33, 35, 21, 32]` | 59.5 / 46.3 / 35.5 / 28.1 | `+2 / -11` |
+| **`disj-full-pm` (`current_board`)** | 51.0% (`74`) | 2.586 | 64.1% | 30.6% (`37`) | 1.777 | 48.8% (`59`) | 47.5% | `[33, 35, 16, 37]` | 60.3 / 47.9 / 35.5 / 33.9 | `+6 / -10` |
+| **`disj-full-pl` (`full_board`)** | **57.2% (`83`)** | **2.772** | **66.2%** | 25.6% (`31`) | 1.636 | **52.9% (`64`)** | 35.9% | `[33, 40, 17, 31]` | 58.7 / 43.8 / 33.1 / 28.1 | `+5 / -15` |
+| **`disj-full-pl` (`current_board`)** | 55.2% (`80`) | 2.697 | **66.2%** | 28.9% (`35`) | 1.736 | **52.9% (`64`)** | 43.8% | `[33, 36, 17, 35]` | 59.5 / 47.1 / 34.7 / 32.2 | `+6 / -12` |
+| **`disj-full-pl` (`path`)** | 52.4% (`76`) | 2.614 | 62.8% | 24.8% (`30`) | 1.669 | 44.6% (`54`) | 44.4% | `[32, 36, 23, 30]` | 60.3 / 45.5 / 33.9 / 27.3 | `+4 / -15` |
+
+### Synthetic `val` Difficulty Band & Bridge-Count Breakdown (`peel_off_plackett_luce` Arms)
+
+| Model & Search Mode | `low` (`n=40`) | `medium` (`n=51`) | `hard` (`n=34`) | `very_hard` (`n=20`) | `0b` (`n=3`) | `1b` (`n=58`) | `2b` (`n=69`) | `3b+` (`n=15`) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`wit26-local-pl` (`full_board`)** | 75.0% | 62.7% | 32.4% | 25.0% | **100%** | 67.2% | 43.5% | **40.0%** |
+| **`disj-comb-pl` (`full_board`)** | 62.5% | 66.7% | 29.4% | 20.0% | **100%** | 58.6% | 44.9% | 33.3% |
+| **`disj-comb-pl` (`current_board`)** | 65.0% | 56.9% | **35.3%** | **40.0%** | **100%** | 56.9% | 49.3% | 33.3% |
+| **`disj-full-pl` (`full_board`)** | **77.5%** | **72.5%** | 23.5% | 35.0% | **100%** | **70.7%** | 47.8% | **40.0%** |
+| **`disj-full-pl` (`current_board`)** | 67.5% | 68.6% | 32.4% | 35.0% | **100%** | 62.1% | **50.7%** | **40.0%** |
+| **`disj-full-pl` (`path`)** | 65.0% | 66.7% | 29.4% | 30.0% | **100%** | 63.8% | 44.9% | 33.3% |
+
+### Diagnostic Takeaway
+1. **Peel-Off Plackett–Luce directly fixes the `comb` secondary-group drop and creates a clean turn-1 vs. follow-up complementarity:**
+   - **`disj-full-pl`** delivers **`57.2%` Syn `val` (`83/145`, `2.772g`, `66.2%` 1st-guess)** and **`52.9%` (`64/121`) zero-shot NYT `test` 1st-guess** (`+17.4 pts` above the NYT-trained `0.6B` baseline!).
+   - **`disj-comb-pl` (`current_board`)** beats `disj-comb-pm` across both `full_board` (**`+5.8 pts`**, `24.0% → 29.8%`) and `current_board` (**`+2.5 pts`**, `28.1% → 30.6%`), lowering `0`-group NYT failures to `27/121` and raising `1st_ok → solve` conversion to **`55.0%`**.
+   - **`wit26-local-pl`** ties the top NYT solve rate (**`33.9%`, `41/121`**) with the highest **`1st_ok → solve` conversion (`55.9%`)**.
+2. **`current_board` decisively beats both `full_board` and `path` on `DisjointComplementGINE`:** on `disj-full-pl`, `current_board` (`28.9%`, `1.736g`) outperformed `full_board` (`25.6%`, `1.636g`) and `path` (`24.8%`, `1.669g`).
+3. **High-leverage follow-up revealed:** **`disj-full-pl`** solves **`52.9%`** of NYT boards on turn 1 but converts only **`43.8%`** after turn 1, whereas **`wit26-local-pl`** converts **`55.9%`** after turn 1. Testing a **full `1,210`-puzzle NYT zero-shot eval** (SE `±1.3 pts`) plus a **depth-1/residual hybrid** (or `disj-full-pl`'s base head vs. complement head interpolation `base + α * delta` at test time!) can capture both!
+
+---
+
 ## Key Takeaways & Next Steps
 
-1. **Best current zero-shot recipe:** `StandaloneCandidateGINE` + `Qwen/Qwen3-Embedding-4B` + **`witnesses-26e`** (or **`all-52e-sum16`**): **`33.9%` (`41/121`)** solve rate, **`1.909` / `1.884` mean groups**, and **`47.9%` / `47.1%` 1st-guess** on zero-shot NYT `test` (**`+11.6 pts`** over the old in-domain NYT-trained `0.6B` baseline without seeing a single NYT puzzle).
-2. **Best 1st-guess & `val_loss` model:** **`DisjointComplementGINE` (`disjoint-full`)** (`val_loss=1.1738`, Syn `val` 1st-guess `64.1%` / `very_hard` `40.0%`, NYT `test` 1st-guess **`48.8%`**, `30.6%` solves under `current_board`).
+1. **Best full-solve zero-shot models on NYT `test` (`121`):** `StandaloneCandidateGINE` + `Qwen/Qwen3-Embedding-4B` + `witnesses-26e` (**`33.9%`, `41/121`**, **`1.909g`** with `prob_mass`, **`1.876g` / `55.9%` conversion** with `peel_off_plackett_luce`) and `all-52e-sum16` (**`33.9%`, `41/121`**, `1.884g`).
+2. **Best 1st-guess & Syn `val` model:** `DisjointComplementGINE` (`disj-full-pl`): **`57.2%` (`83/145`, `2.772g`)** on Syn `val` and **`52.9%` (`64/121`)** zero-shot NYT `test` 1st-guess (`30.6%` / `1.860g` full solves for `disj-comb-pl` under `current_board`).
 3. **Where to push next (still keeping NYT strictly held-out):**
-   - **Pair `DisjointComplementGINE` with a sequential/calibrated loss** (e.g., **peel-off Plackett–Luce** or stronger positive probability floor / temperature calibration) and test **`--score-mode path`** vs `current_board` vs `full_board` (also check `wit26-local` under `current_board`).
-   - **Evaluate top checkpoints (`15e`, `witnesses-26e`, `all-52e-sum16`, `disjoint-full-cur`) on the full `1,210`-puzzle NYT archive** (drops SE from `±4.2 pts` to `±1.3 pts`) + multi-seed check.
+   - **Evaluate our top 4–5 checkpoints on the full `1,210`-puzzle NYT archive** (drops SE from `±4.2 pts` to `±1.3 pts`) and run a quick residual-scale `base + α * delta` sweep on `disj-full-pl` / `disj-comb-pl` (zero retraining).
    - **Test `witnesses-26e` + `--edge-summary-width 16`**, **Wiktionary `SpecificPhraseCompletions`** (exact 4-word phrase witness overrides), and **`Qwen/Qwen3-Embedding-8B` (`4096-d`)**.
    - **Later:** targeted high-difficulty / curriculum training (`hard` + `very_hard` + underrepresented `relation_type`s) once architecture and loss settle.
 
@@ -274,6 +334,9 @@ All 5 arms match `gine-qwen4b-15e` identically (`4,000` `full-v1` synthetic trai
   - `weights/arch-eval/gine-qwen4b-all-52e-sum16/model.pt` (`sha256=838d22e12f7c...`)
   - `weights/arch-eval/disjoint-gine-qwen4b-wit26-comb/model.pt` (`sha256=c8cd98654cf4...`)
   - `weights/arch-eval/disjoint-gine-qwen4b-wit26-full/model.pt` (`sha256=4d490c72487a...`)
+  - `weights/arch-eval/gine-qwen4b-wit26-pl/model.pt` (`sha256=e30d4a776570...`)
+  - `weights/arch-eval/disjoint-gine-qwen4b-wit26-comb-pl/model.pt` (`sha256=0389c93bfff8...`)
+  - `weights/arch-eval/disjoint-gine-qwen4b-wit26-full-pl/model.pt` (`sha256=e08a01abd68f...`)
   - `weights/arch-eval/rgt-board-qwen4b-15e/model.pt` (`sha256=65fb92ed7bf5...`)
   - `weights/arch-eval/mst-qwen4b-only/model.pt` (`sha256=b2744e464b0a...`)
 - Commands:
@@ -381,4 +444,19 @@ All 5 arms match `gine-qwen4b-15e` identically (`4,000` `full-v1` synthetic trai
     --eval-val-games --eval-nyt-split test \
     --score-mode current_board \
     --output-dir weights/arch-eval/disjoint-gine-qwen4b-wit26-full-curboard
+
+  # Peel-off Plackett-Luce + final 8-word bipartition sum loss on DisjointComplementGINE
+  nix develop -c uv run python scripts/eval_synthetic_gine.py \
+    --embedding-model Qwen/Qwen3-Embedding-4B \
+    --embedding-revision 5cf2132abc99cad020ac570b19d031efec650f2b \
+    --cache-only \
+    --model-class DisjointComplementGINE \
+    --comp-hidden 64 --edge-cut-width 32 --dropout 0.05 \
+    --loss peel_off_plackett_luce --bipart-weight 0.25 \
+    --include-concept-witnesses --include-edit-targets \
+    --train-json data/datasets/full-v1/train/puzzles.json \
+    --val-json data/datasets/pilot-v1/val/puzzles.json \
+    --eval-val-games --eval-nyt-split test \
+    --batch-size 16 --updates 6000 --eval-every 300 \
+    --output-dir weights/arch-eval/disjoint-gine-qwen4b-wit26-full-pl
   ```

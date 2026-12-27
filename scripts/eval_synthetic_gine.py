@@ -39,6 +39,8 @@ from nyt_connections_solver.training import (
     build_model,
     candidate_artifacts,
     mixed_state_schedule,
+    peel_off_artifacts,
+    peel_off_plackett_luce,
     probability_mass_with_floor,
     seed_everything,
     train_fixed,
@@ -329,6 +331,28 @@ def frame_to_puzzles(frame: pd.DataFrame, ordered_dates: list[str] | None = None
     return puzzles
 
 
+def compute_state_loss(
+    scores,
+    state_art,
+    *,
+    loss_name='probability_mass_with_floor',
+    floor_weight=0.1,
+    floor_beta=0.1,
+    bipart_weight=0.25,
+):
+    if loss_name == 'probability_mass_with_floor':
+        return probability_mass_with_floor(scores, state_art['y'], weight=floor_weight, beta=floor_beta)
+    if loss_name == 'peel_off_plackett_luce':
+        return peel_off_plackett_luce(
+            scores,
+            state_art,
+            floor_weight=floor_weight,
+            floor_beta=floor_beta,
+            bipart_weight=bipart_weight,
+        )
+    raise ValueError(f'Unsupported loss: {loss_name}')
+
+
 @torch.inference_mode()
 def evaluate_state_loss(
     model,
@@ -336,18 +360,20 @@ def evaluate_state_loss(
     artifacts,
     device,
     *,
+    loss_name='probability_mass_with_floor',
     floor_weight=0.1,
     floor_beta=0.1,
+    bipart_weight=0.25,
     uses_edges=True,
     use_amp=False,
 ):
-    """Mean probability_mass_with_floor loss averaged equally across 2/3/4-group states."""
+    """Mean state loss averaged equally across 2/3/4-group states."""
     model.eval()
     per_size = {}
     amp_enabled = use_amp and device.type == 'cuda'
     for size in (2, 3, 4):
-        idx = artifacts[size]['idx'].to(device)
-        y = artifacts[size]['y'].to(device)
+        state_art = {k: v.to(device) for k, v in artifacts[size].items()}
+        idx = state_art['idx']
         total_loss = 0.0
         total_items = 0
         for batch in loaders[size]:
@@ -362,7 +388,14 @@ def evaluate_state_loss(
                 scores = forward_model(
                     model, x, idx, edges, uses_edges=uses_edges, candidate_edge_features=cand_edges
                 )
-                loss = probability_mass_with_floor(scores, y, weight=floor_weight, beta=floor_beta)
+                loss = compute_state_loss(
+                    scores,
+                    state_art,
+                    loss_name=loss_name,
+                    floor_weight=floor_weight,
+                    floor_beta=floor_beta,
+                    bipart_weight=bipart_weight,
+                )
             bsz = x.shape[0]
             total_loss += loss.item() * bsz
             total_items += bsz
@@ -383,8 +416,10 @@ def train_with_val_selection(
     eval_every,
     lr,
     weight_decay,
+    loss_name='probability_mass_with_floor',
     floor_weight=0.1,
     floor_beta=0.1,
+    bipart_weight=0.25,
     uses_edges=True,
     grad_accum=1,
     use_amp=False,
@@ -446,8 +481,13 @@ def train_with_val_selection(
                     model, x, labels[size]['idx'], edges,
                     uses_edges=uses_edges, candidate_edge_features=cand_edges,
                 )
-                loss = probability_mass_with_floor(
-                    scores, labels[size]['y'], weight=floor_weight, beta=floor_beta
+                loss = compute_state_loss(
+                    scores,
+                    labels[size],
+                    loss_name=loss_name,
+                    floor_weight=floor_weight,
+                    floor_beta=floor_beta,
+                    bipart_weight=bipart_weight,
                 )
             if not torch.isfinite(loss):
                 raise ValueError(f'Nonfinite training loss at update {step}')
@@ -472,7 +512,8 @@ def train_with_val_selection(
         if step % eval_every == 0 or step == updates:
             val_loss, val_by_size = evaluate_state_loss(
                 model, val_loaders, artifacts, device,
-                floor_weight=floor_weight, floor_beta=floor_beta,
+                loss_name=loss_name,
+                floor_weight=floor_weight, floor_beta=floor_beta, bipart_weight=bipart_weight,
                 uses_edges=uses_edges, use_amp=use_amp,
             )
             improved = val_loss < best_val
@@ -507,10 +548,11 @@ def train_with_val_selection(
         'best_val_loss': best_val,
         'history': history,
         'state_updates': dict(Counter(schedule)),
-        'checkpoint_rule': 'lowest synthetic val probability_mass_with_floor',
-        'loss': 'probability_mass_with_floor',
+        'checkpoint_rule': f'lowest synthetic val {loss_name}',
+        'loss': loss_name,
         'floor_weight': floor_weight,
         'floor_beta': floor_beta,
+        'bipart_weight': bipart_weight if loss_name == 'peel_off_plackett_luce' else 0.0,
         'grad_accum': grad_accum,
         'use_amp': amp_enabled,
     }
@@ -632,6 +674,11 @@ def main():
                         help='FeedbackSearchHarness scoring mode during evaluation')
     parser.add_argument('--lr', type=float)
     parser.add_argument('--weight-decay', type=float)
+    parser.add_argument('--loss', choices=('probability_mass_with_floor', 'peel_off_plackett_luce'),
+                        default='probability_mass_with_floor')
+    parser.add_argument('--bipart-weight', type=float, default=0.25)
+    parser.add_argument('--floor-weight', type=float, default=None)
+    parser.add_argument('--floor-beta', type=float, default=None)
     parser.add_argument('--warmup-steps', type=int, default=0)
     parser.add_argument('--cosine-lr', action='store_true', help='Use warmup + cosine LR decay')
     parser.add_argument('--grad-accum', type=int, default=1)
@@ -665,7 +712,7 @@ def main():
     splits = config['split_dates']
     validate_splits(splits)
     training = dict(config['training'])
-    for key in ('seed', 'updates', 'batch_size', 'lr', 'weight_decay'):
+    for key in ('seed', 'updates', 'batch_size', 'lr', 'weight_decay', 'floor_weight', 'floor_beta'):
         value = getattr(args, key)
         if value is not None:
             training[key] = value
@@ -978,6 +1025,8 @@ def main():
         'eval_nyt_split': args.eval_nyt_split,
         'eval_nyt_puzzles': {k: len(v) for k, v in eval_nyt_sets.items()},
         'training': training,
+        'loss': args.loss,
+        'bipart_weight': args.bipart_weight if args.loss == 'peel_off_plackett_luce' else 0.0,
         'grad_accum': args.grad_accum,
         'amp': args.amp,
         'eval_every': args.eval_every,
@@ -1030,7 +1079,7 @@ def main():
     if device.type == 'cuda':
         torch.cuda.empty_cache()
 
-    artifacts = candidate_artifacts()
+    artifacts = peel_off_artifacts()
     model = build_experiment_model(args.model_class, model_config, artifacts[4]['idx'], training['seed'])
     n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f'Model {args.model_class}: {n_params:,} trainable params | '
@@ -1059,8 +1108,10 @@ def main():
             eval_every=args.eval_every,
             lr=training['lr'],
             weight_decay=training['weight_decay'],
+            loss_name=args.loss,
             floor_weight=training['floor_weight'],
             floor_beta=training['floor_beta'],
+            bipart_weight=args.bipart_weight,
             uses_edges=uses_edges,
             grad_accum=args.grad_accum,
             use_amp=args.amp,
@@ -1068,8 +1119,14 @@ def main():
             cosine_lr=args.cosine_lr,
         )
     else:
-        if not uses_edges or args.grad_accum != 1 or args.amp or (active_edges is not None and active_edges.candidate_feature_channels):
-            raise ValueError('Fixed training without --val-json currently requires StandaloneCandidateGINE with grad_accum=1 and no candidate witness channels')
+        if (
+            not uses_edges
+            or args.grad_accum != 1
+            or args.amp
+            or args.loss != 'probability_mass_with_floor'
+            or (active_edges is not None and active_edges.candidate_feature_channels)
+        ):
+            raise ValueError('Fixed training without --val-json currently requires StandaloneCandidateGINE with grad_accum=1, probability_mass_with_floor, and no candidate witness channels')
         model, train_summary = train_fixed(
             model,
             train_loaders,

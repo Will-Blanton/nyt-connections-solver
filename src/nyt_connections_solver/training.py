@@ -89,6 +89,102 @@ def probability_mass_with_floor(scores, relevance, *, weight=.1, beta=.1):
     return (mass + weight * penalty).mean()
 
 
+def peel_off_artifacts(base_artifacts=None):
+    """Augment candidate_artifacts() with disjoint bitmasks and exact 8-word bipartitions."""
+    artifacts = candidate_artifacts() if base_artifacts is None else base_artifacts
+    augmented = {}
+    for size in (2, 3, 4):
+        idx = artifacts[size]['idx']
+        y = artifacts[size]['y']
+        pos_idx = y.nonzero(as_tuple=False).squeeze(-1)
+        cand_mask = (1 << idx).sum(dim=-1).to(torch.long)
+        pos_mask = cand_mask[pos_idx]
+        mask_to_cand = {int(m): c for c, m in enumerate(cand_mask.tolist())}
+
+        pair_lookup = torch.full((size, size), -1, dtype=torch.long)
+        bipart_list = []
+        for pair_id, (a, b) in enumerate(itertools.combinations(range(size), 2)):
+            pair_lookup[a, b] = pair_id
+            pair_lookup[b, a] = pair_id
+            union_mask = int((pos_mask[a] | pos_mask[b]).item())
+            true_pair = (min(int(pos_idx[a]), int(pos_idx[b])), max(int(pos_idx[a]), int(pos_idx[b])))
+            wrong_pairs = []
+            seen = {true_pair}
+            for c, cm in enumerate(cand_mask.tolist()):
+                if (cm & ~union_mask) == 0:
+                    comp_c = mask_to_cand[union_mask ^ cm]
+                    pair = (min(c, comp_c), max(c, comp_c))
+                    if pair not in seen:
+                        seen.add(pair)
+                        wrong_pairs.append(pair)
+            if len(wrong_pairs) != 34:
+                raise ValueError(f'Expected 34 wrong 8-word bipartitions, got {len(wrong_pairs)}')
+            bipart_list.append(torch.tensor([true_pair] + sorted(wrong_pairs), dtype=torch.long))
+
+        augmented[size] = {
+            **artifacts[size],
+            'pos_idx': pos_idx,
+            'cand_mask': cand_mask,
+            'pos_mask': pos_mask,
+            'pair_lookup': pair_lookup,
+            'bipart_pairs': torch.stack(bipart_list, dim=0),
+        }
+    return augmented
+
+
+def peel_off_plackett_luce(scores, state_art, *, floor_weight=0.1, floor_beta=0.1, bipart_weight=0.25):
+    """Confidence-ordered sequential peel-off Plackett-Luce loss plus final 8-word bipartition sum loss.
+
+    Orders true groups by the model's current scores g_(1) >= ... >= g_(m), then at each
+    step t = 0 .. m-2 masks out all quartets overlapping already-peeled groups g_(1)..g_(t)
+    and requires remaining true groups to win the conditional softmax over surviving disjoint
+    quartets (1820 -> 495 -> 70), plus an exact 35-bipartition sum term on the final 8 words.
+    """
+    if not math.isfinite(floor_weight) or floor_weight < 0 or not math.isfinite(floor_beta) or not 0 < floor_beta < 1:
+        raise ValueError('Require finite nonnegative floor_weight and 0 < floor_beta < 1')
+    if not math.isfinite(bipart_weight) or bipart_weight < 0:
+        raise ValueError('Require finite nonnegative bipart_weight')
+    logits = scores.squeeze(-1).float() if scores.ndim == 3 else scores.float()
+    pos_idx = state_art['pos_idx']
+    cand_mask = state_art['cand_mask']
+    pos_mask = state_art['pos_mask']
+    m = int(pos_idx.numel())
+    if logits.ndim != 2 or logits.shape[1] != cand_mask.numel() or m < 2:
+        raise ValueError('Invalid candidate logits or peel-off state artifacts')
+
+    pos_scores = logits[:, pos_idx]  # (B, m)
+    order = pos_scores.detach().argsort(dim=-1, descending=True)  # (B, m)
+    ordered_pos_idx = pos_idx[order]    # (B, m)
+    ordered_pos_mask = pos_mask[order]  # (B, m)
+
+    total_peel = logits.new_zeros(logits.shape[0])
+    for t in range(m - 1):
+        if t == 0:
+            masked_logits = logits
+        else:
+            peeled_mask = ordered_pos_mask[:, :t].sum(dim=-1, keepdim=True)  # (B, 1)
+            surviving = (cand_mask.unsqueeze(0) & peeled_mask) == 0          # (B, C)
+            masked_logits = logits.masked_fill(~surviving, -torch.inf)
+        step_lp = masked_logits.log_softmax(dim=-1)
+        rem_lp = step_lp.gather(1, ordered_pos_idx[:, t:])  # (B, m - t)
+        step_loss = -torch.logsumexp(rem_lp, dim=-1)
+        if floor_weight > 0:
+            k_t = m - t
+            log_floor = math.log(floor_beta) - math.log(k_t)
+            shortfall = torch.clamp_min(log_floor - rem_lp, 0.0).sum(dim=-1) / k_t
+            step_loss = step_loss + floor_weight * shortfall
+        total_peel = total_peel + step_loss
+
+    loss = (total_peel / (m - 1)).mean()
+    if bipart_weight > 0:
+        pair_ids = state_art['pair_lookup'][order[:, m - 2], order[:, m - 1]]  # (B,)
+        pairs = state_art['bipart_pairs'][pair_ids]                            # (B, 35, 2)
+        pair_scores = 0.5 * (logits.gather(1, pairs[:, :, 0]) + logits.gather(1, pairs[:, :, 1]))
+        bipart_loss = -pair_scores.log_softmax(dim=-1)[:, 0].mean()
+        loss = loss + bipart_weight * bipart_loss
+    return loss
+
+
 def build_model(config, group_idx, seed):
     seed_everything(seed)
     model = StandaloneCandidateGINE(group_idx=group_idx, **config)
