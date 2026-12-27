@@ -3,6 +3,9 @@
 Parameter names and forward computation match the graph experiment notebook.
 """
 
+from functools import lru_cache
+import math
+
 import torch
 from torch import nn
 
@@ -755,3 +758,219 @@ class BoardGINE(nn.Module):
             )
             pooled = torch.cat([pooled, summary], dim=-1)
         return self.group_readout(pooled)  # (B, C, 1)
+
+
+@lru_cache(maxsize=8)
+def _build_disjoint_topology(n_words: int, idx_flat: tuple[int, ...]):
+    """Precompute exact disjoint-complement, 1-word-swap, and word-incidence index tables."""
+    idx = torch.tensor(idx_flat, dtype=torch.long).view(-1, 4)
+    c_count = idx.shape[0]
+    if n_words < 8 or c_count != math.comb(n_words, 4):
+        return None
+    masks = (1 << idx).sum(dim=-1)  # (C,)
+    bits = torch.arange(n_words, dtype=torch.long)
+    has_word = ((masks[:, None] >> bits[None, :]) & 1).bool()  # (C, N)
+    overlap = has_word.to(torch.int16) @ has_word.to(torch.int16).T  # (C, C)
+
+    comp_words = (~has_word).nonzero(as_tuple=False)[:, 1].view(c_count, n_words - 4)
+    swap3_idx = (overlap == 3).nonzero(as_tuple=False)[:, 1].view(c_count, 4 * (n_words - 4))
+    word_incident_idx = has_word.T.nonzero(as_tuple=False)[:, 1].view(n_words, math.comb(n_words - 1, 3))
+
+    inc_for_comp = word_incident_idx[comp_words]  # (C, N-4, comb(N-1, 3))
+    is_disj = (overlap == 0).unsqueeze(1).expand(-1, n_words - 4, -1).gather(2, inc_for_comp)
+    word_cover_idx = inc_for_comp[is_disj].view(c_count, n_words - 4, math.comb(n_words - 5, 3))
+    return word_cover_idx, swap3_idx, word_incident_idx
+
+
+class DisjointComplementGINE(nn.Module):
+    """Candidate-local GINE plus combinatorial (4 + remaining N-4) complement & swap3 head.
+
+    Scores every quartet Q locally via StandaloneCandidateGINE, then evaluates:
+      1. Disjoint-complement viability & orphan detection across all words w in V \\ Q
+         using only scalar quartet scores (preventing synthetic board-topic leakage).
+      2. One-word-swap (3-of-4) rival comparison on local, complement, and joint partition scores,
+         plus per-word rival poaching deficits.
+      3. Optional 4-vs-(N-4) domain-invariant internal/external edge-cut margin summary.
+    """
+
+    COMPLEMENT_FEATURE_DIM = 18
+
+    def __init__(
+        self,
+        *,
+        group_idx: torch.Tensor,
+        comp_hidden: int = 64,
+        edge_cut_width: int = 32,
+        use_edge_cut: bool = True,
+        comp_dropout: float = 0.05,
+        cover_chunk_size: int = 260,
+        **base_config,
+    ):
+        super().__init__()
+        self.base = StandaloneCandidateGINE(group_idx=group_idx, **base_config)
+        self.edge_dim = self.base.edge_dim
+        self.candidate_edge_channels = self.base.candidate_edge_channels
+        self.use_edge_cut = bool(use_edge_cut and edge_cut_width > 0)
+        self.edge_cut_width = int(edge_cut_width) if self.use_edge_cut else 0
+        self.cover_chunk_size = int(cover_chunk_size)
+        self._device_topo_cache = {}
+
+        self.comp_norm = nn.LayerNorm(self.COMPLEMENT_FEATURE_DIM)
+        if self.use_edge_cut:
+            cut_in = self.edge_dim * 6
+            self.edge_cut_encoder = nn.Sequential(
+                nn.LayerNorm(cut_in),
+                nn.Linear(cut_in, self.edge_cut_width),
+                nn.GELU(),
+                nn.Dropout(comp_dropout) if comp_dropout > 0 else nn.Identity(),
+                nn.Linear(self.edge_cut_width, self.edge_cut_width),
+                nn.GELU(),
+            )
+        else:
+            self.edge_cut_encoder = None
+
+        head_in = self.COMPLEMENT_FEATURE_DIM + self.edge_cut_width
+        out_linear = nn.Linear(comp_hidden, 1)
+        nn.init.zeros_(out_linear.weight)
+        nn.init.zeros_(out_linear.bias)
+        self.complement_head = nn.Sequential(
+            nn.Linear(head_in, comp_hidden),
+            nn.GELU(),
+            nn.Dropout(comp_dropout) if comp_dropout > 0 else nn.Identity(),
+            nn.Linear(comp_hidden, comp_hidden),
+            nn.GELU(),
+            out_linear,
+        )
+
+    def _get_topology(self, n_words: int, idx: torch.Tensor):
+        idx_flat = tuple(idx.detach().cpu().reshape(-1).tolist())
+        key = (n_words, idx_flat, idx.device)
+        cached = self._device_topo_cache.get(key)
+        if cached is not None:
+            return cached
+        with torch.inference_mode(False):
+            cpu_topo = _build_disjoint_topology(n_words, idx_flat)
+            if cpu_topo is None:
+                return None
+            dev_topo = tuple(tensor.to(idx.device).clone() for tensor in cpu_topo)
+        self._device_topo_cache[key] = dev_topo
+        return dev_topo
+
+    def _complement_features(self, s0: torch.Tensor, n_words: int, idx: torch.Tensor) -> torch.Tensor:
+        B, C = s0.shape
+        topo = self._get_topology(n_words, idx)
+        if topo is None:
+            return s0.new_zeros(B, C, self.COMPLEMENT_FEATURE_DIM)
+        word_cover_idx, swap3_idx, word_incident_idx = topo
+
+        mean = s0.mean(dim=-1, keepdim=True)
+        std = s0.std(dim=-1, keepdim=True, unbiased=False).clamp_min(1e-3)
+        z0 = (s0 - mean) / std
+        m_groups = n_words / 4.0
+        log_m = math.log(m_groups)
+        log_p0 = torch.log_softmax(s0, dim=-1)
+        u0 = log_p0 + log_m
+
+        k_cover = word_cover_idx.shape[-1]
+        log_k_cover = math.log(k_cover)
+        b_hard_chunks, b_soft_chunks, m_prob_chunks = [], [], []
+        for start in range(0, C, self.cover_chunk_size):
+            wc = word_cover_idx[start:start + self.cover_chunk_size]  # (c_chunk, N-4, K_cover)
+            z_cov = z0[:, wc]
+            lp_cov = log_p0[:, wc]
+            b_hard_chunks.append(z_cov.amax(dim=-1))
+            b_soft_chunks.append(0.5 * (torch.logsumexp(z_cov / 0.5, dim=-1) - log_k_cover))
+            m_prob_chunks.append(torch.logsumexp(lp_cov, dim=-1) + log_m)
+        b_hard = torch.cat(b_hard_chunks, dim=1)  # (B, C, N-4)
+        b_soft = torch.cat(b_soft_chunks, dim=1)
+        m_prob = torch.cat(m_prob_chunks, dim=1)
+
+        b_sorted, _ = torch.sort(b_hard, dim=-1)
+        orphan_min = b_sorted[..., 0]
+        orphan_4th = b_sorted[..., min(3, b_sorted.shape[-1] - 1)]
+        comp_mean = b_hard.mean(dim=-1)
+        comp_max = b_sorted[..., -1]
+        orphan_soft = b_soft.amin(dim=-1)
+        comp_soft = b_soft.mean(dim=-1)
+        orphan_prob = m_prob.amin(dim=-1)
+        comp_prob = m_prob.mean(dim=-1)
+
+        pi0 = z0 + (m_groups - 1.0) * comp_mean
+        k_swap = swap3_idx.shape[-1]
+        z_sw = z0[:, swap3_idx]
+        loc_vs_sw_max = z0 - z_sw.amax(dim=-1)
+        loc_vs_sw_lse = z0 - 0.5 * (torch.logsumexp(z_sw / 0.5, dim=-1) - math.log(k_swap))
+        comp_vs_sw_max = comp_mean - comp_mean[:, swap3_idx].amax(dim=-1)
+        orph_vs_sw_max = orphan_min - orphan_min[:, swap3_idx].amax(dim=-1)
+        part_vs_sw_max = pi0 - pi0[:, swap3_idx].amax(dim=-1)
+
+        word_best = z0[:, word_incident_idx].amax(dim=-1)  # (B, N)
+        poach = word_best[:, idx] - z0.unsqueeze(-1)       # (B, C, 4)
+        poach_max = poach.amax(dim=-1)
+        poach_mean = poach.mean(dim=-1)
+        state_ind = torch.full_like(z0, (m_groups - 2.0) / 2.0)
+
+        return torch.stack([
+            orphan_min, orphan_4th, comp_mean, comp_max,
+            orphan_soft, comp_soft, orphan_prob, comp_prob,
+            loc_vs_sw_max, loc_vs_sw_lse, comp_vs_sw_max, orph_vs_sw_max, part_vs_sw_max,
+            poach_max, poach_mean, z0, u0, state_ind,
+        ], dim=-1)
+
+    def _edge_cut_summary(
+        self,
+        edge_features: torch.Tensor,
+        idx: torch.Tensor,
+        candidate_edge_features: torch.Tensor | None,
+    ) -> torch.Tensor:
+        B, N, _, E = edge_features.shape
+        C, G = idx.shape
+        mask = self.base.residual_edge_mask
+        internal = edge_features[:, idx[:, :, None], idx[:, None, :], :] * mask  # (B, C, 4, 4, E)
+        if self.candidate_edge_channels:
+            if candidate_edge_features is None or candidate_edge_features.shape != (B, C, len(self.candidate_edge_channels)):
+                raise ValueError('Expected candidate_edge_features aligned with group_idx and configured channels')
+            internal = internal.clone()
+            ch_list = list(self.candidate_edge_channels)
+            values = candidate_edge_features.reshape(B, C, 1, 1, -1) * mask[ch_list]
+            off_diag = ~torch.eye(G, device=edge_features.device, dtype=torch.bool)
+            internal[..., ch_list] = values * off_diag[None, None, :, :, None]
+
+        int_summary = StandaloneCandidateGINE.summarize_candidate_edges(internal)  # (B, C, 3 * E)
+        int_mean = int_summary[..., :self.edge_dim]
+        if N <= G:
+            ext_max = torch.zeros_like(int_mean)
+            ext_mean = torch.zeros_like(int_mean)
+        else:
+            in_quartet = torch.zeros(C, N, device=edge_features.device, dtype=torch.bool)
+            in_quartet.scatter_(1, idx, True)
+            rows = edge_features[:, idx, :, :] * mask  # (B, C, 4, N, E)
+            ext_mask = ~in_quartet[None, :, None, :, None]
+            ext_mean = rows.masked_fill(~ext_mask, 0.0).sum(dim=(-3, -2)) / (G * (N - G))
+            ext_max = rows.masked_fill(~ext_mask, -float('inf')).amax(dim=(-3, -2))
+        return torch.cat([int_summary, ext_max, ext_mean, int_mean - ext_max], dim=-1)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        group_idx: torch.Tensor | None = None,
+        edge_features: torch.Tensor | None = None,
+        candidate_edge_features: torch.Tensor | None = None,
+    ):
+        idx = self.base.grouper.idx if group_idx is None else group_idx.to(x.device)
+        base_out = self.base(
+            x,
+            group_idx=idx,
+            edge_features=edge_features,
+            candidate_edge_features=candidate_edge_features,
+        )  # (B, C, 1)
+        s0 = base_out.squeeze(-1)  # (B, C)
+        comp_feats = self.comp_norm(self._complement_features(s0, x.shape[1], idx))
+        if self.use_edge_cut:
+            cut_feats = self.edge_cut_encoder(
+                self._edge_cut_summary(edge_features, idx, candidate_edge_features)
+            )
+            head_in = torch.cat([comp_feats, cut_feats], dim=-1)
+        else:
+            head_in = comp_feats
+        return base_out + self.complement_head(head_in)

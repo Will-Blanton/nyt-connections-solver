@@ -31,7 +31,7 @@ from nyt_connections_solver.feedback_search import FeedbackSearchHarness
 from nyt_connections_solver.edge_features.resources import letters
 from nyt_connections_solver.feature_cache import TensorCache
 from nyt_connections_solver.graph_features import build_graph_features
-from nyt_connections_solver.graph_models import BoardGINE, RelationalGraphTransformer
+from nyt_connections_solver.graph_models import BoardGINE, DisjointComplementGINE, RelationalGraphTransformer
 from nyt_connections_solver.harness import SearchHarness
 from nyt_connections_solver.models import ModernSetTransformer, SetTransformer
 from nyt_connections_solver.node_features import MultiModalNodeFeatures
@@ -46,13 +46,31 @@ from nyt_connections_solver.training import (
 )
 
 COLORS = ('purple', 'blue', 'green', 'yellow')
-EDGE_MODEL_CLASSES = {'StandaloneCandidateGINE', 'BoardGINE', 'RelationalGraphTransformer'}
+EDGE_MODEL_CLASSES = {
+    'StandaloneCandidateGINE',
+    'DisjointComplementGINE',
+    'BoardGINE',
+    'RelationalGraphTransformer',
+}
 
 
 def build_experiment_model(model_class: str, model_config: dict, group_idx: torch.Tensor, seed: int):
-    """Instantiate StandaloneCandidateGINE, BoardGINE, RelationalGraphTransformer, or SetTransformers."""
+    """Instantiate StandaloneCandidateGINE, DisjointComplementGINE, BoardGINE, RelationalGraphTransformer, or SetTransformers."""
     if model_class == 'StandaloneCandidateGINE':
         return build_model(model_config, group_idx, seed)
+    if model_class == 'DisjointComplementGINE':
+        seed_everything(seed)
+        model = DisjointComplementGINE(group_idx=group_idx, **model_config)
+        for module in (
+            model.base.input_norm,
+            model.base.proj,
+            model.base.edge_encoder,
+            model.base.group_readout,
+            model.complement_head,
+        ):
+            if not all(p.requires_grad for p in module.parameters()):
+                raise ValueError('DisjointComplementGINE requires all active learned layers to be trainable')
+        return model
     if model_class == 'BoardGINE':
         seed_everything(seed)
         return BoardGINE(group_idx=group_idx, **model_config)
@@ -498,7 +516,18 @@ def train_with_val_selection(
     }
 
 
-def evaluate_puzzles(model, nodes, edges, puzzles: list[Puzzle], device, *, beam_width=20, max_mistakes=4, seed=0):
+def evaluate_puzzles(
+    model,
+    nodes,
+    edges,
+    puzzles: list[Puzzle],
+    device,
+    *,
+    beam_width=20,
+    max_mistakes=4,
+    seed=0,
+    score_mode='full_board',
+):
     """Run FeedbackSearchHarness on a list of Puzzle objects and compute per-color metrics."""
     harness = SearchHarness.from_model(
         model,
@@ -514,7 +543,7 @@ def evaluate_puzzles(model, nodes, edges, puzzles: list[Puzzle], device, *, beam
         beam_width=beam_width,
         capture_trace=False,
         full_board_weight=0.0,
-        score_mode='full_board',
+        score_mode=score_mode,
         weakest_group_weight=0.0,
     )
     result = evaluate_feedback_games(search, puzzles, max_mistakes=max_mistakes, seed=seed)
@@ -566,8 +595,8 @@ def main():
     parser.add_argument('--eval-val-games', action='store_true',
                         help='Also run full feedback-search game eval on --val-json')
     parser.add_argument('--model-class',
-                        choices=('StandaloneCandidateGINE', 'BoardGINE', 'RelationalGraphTransformer',
-                                 'SetTransformer', 'ModernSetTransformer'),
+                        choices=('StandaloneCandidateGINE', 'DisjointComplementGINE', 'BoardGINE',
+                                 'RelationalGraphTransformer', 'SetTransformer', 'ModernSetTransformer'),
                         default='StandaloneCandidateGINE')
     parser.add_argument('--attn-width', type=int, default=256)
     parser.add_argument('--attn-layers', type=int, default=2)
@@ -593,6 +622,14 @@ def main():
                         help='Add 10 SharedLetterEditTargets pairwise + exact 4-word candidate witness channels')
     parser.add_argument('--edge-summary-width', type=int, default=0,
                         help='Optional direct candidate edge-summary MLP width for StandaloneCandidateGINE')
+    parser.add_argument('--comp-hidden', type=int, default=64,
+                        help='Hidden width of DisjointComplementGINE residual complement head')
+    parser.add_argument('--edge-cut-width', type=int, default=32,
+                        help='MLP width for 4-vs-(N-4) invariant edge-cut summary in DisjointComplementGINE')
+    parser.add_argument('--no-complement-edge-cut', action='store_true',
+                        help='Disable the 4-vs-(N-4) edge-cut MLP in DisjointComplementGINE')
+    parser.add_argument('--score-mode', choices=('full_board', 'current_board', 'path'), default='full_board',
+                        help='FeedbackSearchHarness scoring mode during evaluation')
     parser.add_argument('--lr', type=float)
     parser.add_argument('--weight-decay', type=float)
     parser.add_argument('--warmup-steps', type=int, default=0)
@@ -697,15 +734,24 @@ def main():
                 max_chars=checkpoint['feature_metadata']['nodes']['max_chars'],
             )
         active_edges = edges if ckpt_uses_edges else None
+        eval_val_puzzles = None
+        if args.eval_val_games and args.val_json:
+            val_frame = load_synthetic_connections(args.val_json, prefix=f'val_{args.val_json.stem}')
+            eval_val_puzzles = frame_to_puzzles(val_frame)
         if not args.cache_only:
             eval_words = {w for puzzles in eval_nyt_sets.values() for p in puzzles for w in p.words}
+            if eval_val_puzzles is not None:
+                eval_words.update(w for p in eval_val_puzzles for w in p.words)
             prewarm_embeddings(
                 nodes.embeddings, eval_words, active_edges,
                 uses_edges=ckpt_uses_edges,
                 min_fragment_length=checkpoint['feature_metadata']['options'].get('min_fragment_length', 3),
             )
         seen_eval = set()
-        for puzzles in eval_nyt_sets.values():
+        eval_lists = list(eval_nyt_sets.values())
+        if eval_val_puzzles is not None:
+            eval_lists.append(eval_val_puzzles)
+        for puzzles in eval_lists:
             for puzzle in puzzles:
                 if puzzle.date not in seen_eval:
                     seen_eval.add(puzzle.date)
@@ -721,11 +767,25 @@ def main():
         model = build_experiment_model(ckpt_class, checkpoint['model_config'], artifacts[4]['idx'], 0)
         model.load_state_dict(checkpoint['model_state_dict'])
         model.eval()
+        if eval_val_puzzles is not None:
+            print(
+                f'Evaluating {args.eval_checkpoint} on synthetic val ({len(eval_val_puzzles)} puzzles, score_mode={args.score_mode})...',
+                flush=True,
+            )
+            val_eval = evaluate_puzzles(
+                model, nodes, active_edges, eval_val_puzzles, device,
+                beam_width=args.beam_width, max_mistakes=args.max_mistakes, seed=0, score_mode=args.score_mode,
+            )
+            write_json(args.output_dir / 'eval-synthetic-val.json', val_eval)
+            print('Synthetic val summary:', json.dumps(val_eval['summary'], indent=2), flush=True)
         for split_name, puzzles in eval_nyt_sets.items():
-            print(f'Evaluating {args.eval_checkpoint} on NYT ({split_name}: {len(puzzles)} puzzles)...', flush=True)
+            print(
+                f'Evaluating {args.eval_checkpoint} on NYT ({split_name}: {len(puzzles)} puzzles, score_mode={args.score_mode})...',
+                flush=True,
+            )
             nyt_eval = evaluate_puzzles(
                 model, nodes, active_edges, puzzles, device,
-                beam_width=args.beam_width, max_mistakes=args.max_mistakes, seed=0,
+                beam_width=args.beam_width, max_mistakes=args.max_mistakes, seed=0, score_mode=args.score_mode,
             )
             write_json(args.output_dir / f'eval-nyt-{split_name}.json', nyt_eval)
             print(f'NYT ({split_name}) summary:', json.dumps(nyt_eval['summary'], indent=2), flush=True)
@@ -751,6 +811,14 @@ def main():
 
     if args.model_class == 'StandaloneCandidateGINE':
         model_config = dict(config['model_config'])
+    elif args.model_class == 'DisjointComplementGINE':
+        model_config = {
+            **config['model_config'],
+            'comp_hidden': args.comp_hidden,
+            'edge_cut_width': 0 if args.no_complement_edge_cut else args.edge_cut_width,
+            'use_edge_cut': not args.no_complement_edge_cut and args.edge_cut_width > 0,
+            'comp_dropout': args.dropout,
+        }
     elif args.model_class == 'BoardGINE':
         model_config = {
             'in_dim': config['model_config']['in_dim'],
@@ -861,12 +929,12 @@ def main():
     if uses_edges:
         model_config['edge_dim'] = edges.dim
         if edges.candidate_feature_channels:
-            if args.model_class != 'StandaloneCandidateGINE':
-                raise ValueError('Candidate witness channels currently require StandaloneCandidateGINE')
+            if args.model_class not in ('StandaloneCandidateGINE', 'DisjointComplementGINE'):
+                raise ValueError('Candidate witness channels currently require StandaloneCandidateGINE or DisjointComplementGINE')
             model_config.update(edges.model_options)
         if args.edge_summary_width > 0:
-            if args.model_class != 'StandaloneCandidateGINE':
-                raise ValueError('--edge-summary-width currently requires StandaloneCandidateGINE')
+            if args.model_class not in ('StandaloneCandidateGINE', 'DisjointComplementGINE'):
+                raise ValueError('--edge-summary-width currently requires StandaloneCandidateGINE or DisjointComplementGINE')
             model_config['edge_summary_width'] = args.edge_summary_width
         base_names = config['edge_feature_names']
         actual_names = list(edges.feature_names)
@@ -914,6 +982,7 @@ def main():
         'amp': args.amp,
         'eval_every': args.eval_every,
         'beam_width': args.beam_width,
+        'score_mode': args.score_mode,
         'max_mistakes': args.max_mistakes,
         'device': str(device),
     }
@@ -1038,19 +1107,19 @@ def main():
 
     if args.eval_val_games and val_frame is not None:
         val_puzzles = frame_to_puzzles(val_frame)
-        print(f'Evaluating on synthetic val ({len(val_puzzles)} puzzles)...', flush=True)
+        print(f'Evaluating on synthetic val ({len(val_puzzles)} puzzles, score_mode={args.score_mode})...', flush=True)
         val_eval = evaluate_puzzles(
             model, nodes, active_edges, val_puzzles, device,
-            beam_width=args.beam_width, max_mistakes=args.max_mistakes, seed=0,
+            beam_width=args.beam_width, max_mistakes=args.max_mistakes, seed=0, score_mode=args.score_mode,
         )
         write_json(args.output_dir / 'eval-synthetic-val.json', val_eval)
         print('Synthetic val summary:', json.dumps(val_eval['summary'], indent=2), flush=True)
 
     for split_name, puzzles in eval_nyt_sets.items():
-        print(f'Evaluating on NYT ({split_name}: {len(puzzles)} puzzles)...', flush=True)
+        print(f'Evaluating on NYT ({split_name}: {len(puzzles)} puzzles, score_mode={args.score_mode})...', flush=True)
         nyt_eval = evaluate_puzzles(
             model, nodes, active_edges, puzzles, device,
-            beam_width=args.beam_width, max_mistakes=args.max_mistakes, seed=0,
+            beam_width=args.beam_width, max_mistakes=args.max_mistakes, seed=0, score_mode=args.score_mode,
         )
         write_json(args.output_dir / f'eval-nyt-{split_name}.json', nyt_eval)
         print(f'NYT ({split_name}) summary:', json.dumps(nyt_eval['summary'], indent=2), flush=True)

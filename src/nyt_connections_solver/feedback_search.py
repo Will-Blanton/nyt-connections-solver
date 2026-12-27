@@ -238,11 +238,11 @@ class FeedbackSearchHarness:
         if full_board_weight < 0:
             raise ValueError("full_board_weight must be nonnegative")
         self.full_board_weight = float(full_board_weight)
-        if score_mode not in ("path", "full_board"):
-            raise ValueError("score_mode must be 'path' or 'full_board'")
+        if score_mode not in ("path", "full_board", "current_board"):
+            raise ValueError("score_mode must be 'path', 'full_board', or 'current_board'")
         self.score_mode = score_mode
-        if weakest_group_weight < 0 or (weakest_group_weight and score_mode != "full_board"):
-            raise ValueError("weakest_group_weight requires full_board mode and must be nonnegative")
+        if weakest_group_weight < 0 or (weakest_group_weight and score_mode not in ("full_board", "current_board")):
+            raise ValueError("weakest_group_weight requires full_board or current_board mode and must be nonnegative")
         self.weakest_group_weight = float(weakest_group_weight)
         self.last_trace: DecisionTrace | None = None
 
@@ -268,11 +268,21 @@ class FeedbackSearchHarness:
         if constraints.completion(constraints.remaining, constraints.satisfied) is None:
             raise ValueError("Public feedback admits no valid partition")
         self.scorer.prepare(state.words)
-        full_board_scores = (
-            {frozenset(row.words): row.log_probability
-             for row in self.scorer.score_states([state.words])[0]}
-            if self.full_board_weight or self.score_mode == "full_board" else None
-        )
+        if self.score_mode == "current_board":
+            if len(state.remaining) == 4:
+                full_board_scores = {frozenset(state.remaining): 0.0}
+            else:
+                full_board_scores = {
+                    frozenset(row.words): row.log_probability
+                    for row in self.scorer.score_states([state.remaining])[0]
+                }
+        elif self.full_board_weight or self.score_mode == "full_board":
+            full_board_scores = {
+                frozenset(row.words): row.log_probability
+                for row in self.scorer.score_states([state.words])[0]
+            }
+        else:
+            full_board_scores = None
         # remaining mask, chosen masks, summed score, satisfied one-away flags
         beam = [(constraints.remaining, (), 0.0, constraints.satisfied)]
         root_candidates = ()
@@ -301,7 +311,7 @@ class FeedbackSearchHarness:
                         extra = full_board_scores[frozenset(candidate.words)]
                         if next_remaining.bit_count() == 4:
                             extra += full_board_scores[frozenset(constraints.decode(next_remaining))]
-                    if self.score_mode == "full_board":
+                    if self.score_mode in ("full_board", "current_board"):
                         scored_groups = groups + (group,)
                         if next_remaining.bit_count() == 4:
                             scored_groups += (next_remaining,)

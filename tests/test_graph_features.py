@@ -21,7 +21,7 @@ from nyt_connections_solver.edge_features import (
     SubstringSimilarity, EnglishLexicon, EmbeddingStore, EdgeFeatureComposer,
     SharedLetterEditTargets, default_edge_providers,
 )
-from nyt_connections_solver.graph_models import StandaloneCandidateGINE
+from nyt_connections_solver.graph_models import DisjointComplementGINE, StandaloneCandidateGINE
 from nyt_connections_solver.training import candidate_artifacts
 from nyt_connections_solver.node_features import TextSpellingFeatures
 from nyt_connections_solver.data_loader import make_state_loaders, GraphConnectionsDataset
@@ -181,6 +181,96 @@ class GraphFeatureTests(unittest.TestCase):
                 )
                 self.assertEqual(scores.shape, (batch['x'].shape[0], artifacts[size]['idx'].shape[0], 1))
                 self.assertTrue(torch.isfinite(scores).all())
+
+    def test_disjoint_complement_gine_zero_init_equivariance_and_gradients(self):
+        import itertools
+
+        words = [
+            'wind', 'wine', 'wing', 'wink',
+            'gnu', 'knew', 'new', 'nu',
+            'least', 'slate', 'stale', 'tesla',
+            'cat', 'dog', 'horse', 'sheep',
+        ]
+        model = FakeEmbedder()
+        nodes, edges, _ = build_graph_features(
+            model, 'fake', revision='1', char_dim=16, use_spelling=False,
+            include_phonetics=True, include_letter_edits=True,
+            include_concept_witnesses=True, include_edit_targets=True,
+        )
+        _, loaders = make_state_loaders(frame(words), model, None, 1,
+                                        feature_builder=nodes, edge_providers=edges)
+        artifacts = candidate_artifacts()
+        base_kwargs = dict(
+            in_dim=nodes.dim, edge_dim=edges.dim,
+            edge_hidden=16, gine_layers=2, readout_width=16, projection_width=16,
+            lin_layers=1, lin_width=16, attn_layers=1, attn_width=16, attn_heads=4,
+            **edges.model_options,
+        )
+        torch.manual_seed(10)
+        ref = StandaloneCandidateGINE(group_idx=artifacts[4]['idx'], **base_kwargs).eval()
+        for use_edge_cut in (False, True):
+            torch.manual_seed(10)
+            disj = DisjointComplementGINE(
+                group_idx=artifacts[4]['idx'],
+                comp_hidden=16, edge_cut_width=8 if use_edge_cut else 0,
+                use_edge_cut=use_edge_cut, comp_dropout=0.0, **base_kwargs,
+            ).eval()
+            with torch.inference_mode():
+                for size in (2, 3, 4):
+                    batch = next(iter(loaders[size]))
+                    r_out = ref(
+                        batch['x'], group_idx=artifacts[size]['idx'],
+                        edge_features=batch['edge_features'],
+                        candidate_edge_features=batch['candidate_edge_features'],
+                    )
+                    d_out = disj(
+                        batch['x'], group_idx=artifacts[size]['idx'],
+                        edge_features=batch['edge_features'],
+                        candidate_edge_features=batch['candidate_edge_features'],
+                    )
+                    torch.testing.assert_close(d_out, r_out)
+
+            # Activate residual head and verify exact permutation equivariance on 16- and 12-word states.
+            with torch.no_grad():
+                torch.manual_seed(99)
+                disj.complement_head[-1].weight.normal_(0.0, 0.5)
+                disj.complement_head[-1].bias.fill_(0.1)
+            for size in (3, 4):
+                n_w = size * 4
+                batch = next(iter(loaders[size]))
+                perm = torch.randperm(n_w)
+                x_p = batch['x'][:, perm]
+                e_p = batch['edge_features'][:, perm][:, :, perm]
+                idx = artifacts[size]['idx']
+                idx_list = idx.tolist()
+                row_of = {tuple(row): r for r, row in enumerate(idx_list)}
+                perm_list = perm.tolist()
+                # Map each quartet in the permuted board back to its row in the original board.
+                mapped = torch.tensor(
+                    [row_of[tuple(sorted(perm_list[i] for i in row))] for row in idx_list],
+                    dtype=torch.long,
+                )
+                c_orig = batch['candidate_edge_features']
+                c_p = c_orig[:, mapped]
+                with torch.inference_mode():
+                    out_orig = disj(batch['x'], group_idx=idx, edge_features=batch['edge_features'], candidate_edge_features=c_orig)
+                    out_perm = disj(x_p, group_idx=idx, edge_features=e_p, candidate_edge_features=c_p)
+                torch.testing.assert_close(out_perm, out_orig[:, mapped], atol=1e-5, rtol=1e-5)
+
+            # Confirm finite non-zero gradients flow to both complement_head and base encoder.
+            disj.train()
+            batch = next(iter(loaders[4]))
+            out = disj(
+                batch['x'], group_idx=artifacts[4]['idx'],
+                edge_features=batch['edge_features'],
+                candidate_edge_features=batch['candidate_edge_features'],
+            )
+            loss = out[:, 0, 0].sum()
+            loss.backward()
+            self.assertTrue(torch.isfinite(disj.complement_head[-1].weight.grad).all())
+            self.assertGreater(disj.complement_head[-1].weight.grad.abs().sum().item(), 0.0)
+            self.assertTrue(torch.isfinite(disj.base.proj[0].weight.grad).all())
+            self.assertGreater(disj.base.proj[0].weight.grad.abs().sum().item(), 0.0)
 
     def test_tensor_cache_put_many_round_trip(self):
         with tempfile.TemporaryDirectory() as directory:

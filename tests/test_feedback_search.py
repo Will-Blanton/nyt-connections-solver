@@ -280,6 +280,14 @@ class ModelAdapterTests(unittest.TestCase):
         scorer.score_states([WORDS[:8], WORDS[8:], WORDS[:12]])
         self.assertEqual(len(scorer._scores), 2)
 
+    def test_current_board_score_mode_rescores_reduced_states(self):
+        scorer = TableScorer(list(GROUPS))
+        policy = FeedbackSearchHarness(scorer, beam_width=10, score_mode="current_board")
+        result = play_game(LocalConnectionsEnvironment(WORDS, GROUPS), policy)
+        self.assertTrue(result.won)
+        self.assertEqual(len(result.final_state.solved_groups), 4)
+        self.assertEqual(result.final_state.mistakes_remaining, 4)
+
 
 if __name__ == "__main__":
     unittest.main()
