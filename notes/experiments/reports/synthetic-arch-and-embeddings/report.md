@@ -50,6 +50,9 @@
     - **Visual-only `gine__vis_none` (`quotient_16e`) stays #1 (`32.51% ± 2.66%`, `1.85g`).** Adding any token quotient (`tokA`, `tokB`, `tokAB`) to `gine` slashed synthetic `val_loss` (`-0.070 to -0.196`) and helped NYT **`has_multiword_tile` (`35.6% → 38.3%`, `+2.8 pts`)**, **yet hurt `single_word_only` (`87.6%` of NYT, `47.9% → 42.5% / 44.1%`)** and overall NYT `dev-121` (`-2.75 to -4.41 pts` with `vis`).
     - **Opposite effect on `RelationalGraphTransformer` (`rgt`):** adding token quotients slashed overfitting (`final_gap: +0.842 → +0.535`) and improved NYT `dev-121` across every contrast — **`rgt__vis_tokA` (`0p` Design A + `360p` vis) jumped `+7.44 pts` (`19.28% → 26.72% ± 0.48%`, 3/3 wins, Purple `23.7% → 33.1%`, NYT `wordplay +14.5 pts`, `phrase +9.7 pts`)**, narrowing `gine − rgt` from `+13.22` to `+2.20 pts`.
     - **Design B (`432p` `4×4` conv) rediscovered Design A's invariants (`r = 0.85–0.93`), making `tokAB` redundant/worse.** Full details and parameter specs in [token-quotient-factorial/report.md](../token-quotient-factorial/report.md) (`1,089` NYT holdout still sealed).
+13. **5-seed (`10..14`) Horizon/LR Schedule & `4 × (N−4)` Boundary-Cut Studies on `quotient_16e` (`40` new runs, `5h 48m`):**
+    - **Study 1 (`cosine_12k` wins):** Deterministic `300`-step warmup + `12,000`-step cosine LR decay (`0` extra params) sets a new 5-seed zero-shot NYT `dev-121` high of **`33.39% ± 1.25%`** (`[40, 41, 41, 38, 42]/121`, `+0.99pt` over `fixed_6k` `32.40%`, `+2.98pt` over `base_26e` `30.41%`, `1.876g`, `47.8%` 1st-guess, `37%` lower seed std). Constant `fixed_12k` (`31.74% ± 2.78%`) and validation-driven `plateau_18k` (`31.07% ± 3.99%`, lowest synthetic `val_loss = 2.3819`) hurt NYT transfer.
+    - **Studies 2 & 3 (complement boundary cuts rejected):** `QuotientCutMarginGINE` (`+3,125p`) and `QuotientBoundaryCutGINE` (`+27,648p`), alone and combined with `plateau_18k` / `cosine_12k`, slashed synthetic `val_loss` (`2.4435 → 2.1293`, `5/5` seeds) and lifted NYT `wordplay` (`38.5% → 44.6%`) + `Purple` (`34.9% → 36.7%` under `cut_margin_head + current_board`), but over-penalized broad semantic spillover on NYT Yellow (`64.5% → 60.5%` / `53.7–55.2%`) and trailed quartet-local `cosine_12k` (`33.39%`) by `-1.32` to `-3.14pt`. Full parameter specs and tables in [horizon-and-boundary-cut-studies/report.md](../horizon-and-boundary-cut-studies/report.md) (`1,089` NYT holdout still sealed).
 
 ---
 
@@ -740,6 +743,20 @@ Evaluated unpooled `Qwen/Qwen3-Embedding-4B` content-token quotient representati
     --eval-val-games --eval-nyt-split test \
     --batch-size 16 --updates 6000 --eval-every 300 --seed 10 \
     --output-dir weights/arch-eval/quotient-16e-repro-s10
+
+  # Study 1 winning schedule: QuotientGridCandidateGINE (`quotient_16e`) + `cosine_12k` (33.39% ± 1.25% 5-seed NYT dev-121)
+  nix develop -c uv run python scripts/eval_synthetic_gine.py \
+    --embedding-model Qwen/Qwen3-Embedding-4B \
+    --embedding-revision 5cf2132abc99cad020ac570b19d031efec650f2b \
+    --cache-only \
+    --model-class QuotientGridCandidateGINE \
+    --loss peel_off_plackett_luce --bipart-weight 0.25 \
+    --train-json data/datasets/full-v1/train/puzzles.json \
+    --val-json data/datasets/pilot-v1/val/puzzles.json \
+    --eval-val-games --eval-nyt-split test \
+    --batch-size 16 --updates 12000 --warmup-steps 300 --cosine-lr \
+    --eval-every 300 --seed 10 \
+    --output-dir weights/arch-eval/quotient-16e-cosine12k-s10
 
   # Evaluate a locked QuotientGridCandidateGINE checkpoint (auto-loads sibling visual_centering_vtrain.pt)
   nix develop -c uv run python scripts/eval_synthetic_gine.py \
