@@ -262,4 +262,60 @@ nix develop -c uv run python scripts/eval_synthetic_gine.py \
   --output-dir weights/arch-eval/quotient-16e-cosine12k-s10
 ```
 
+### Local `cosine_12k` Checkpoint Checksums (git-ignored)
+
+Saved under `experiments/study1-horizon-schedule/runs/` (paired with `weights/arch-eval/pruned-quotient-locked/visual_centering_vtrain.pt`, `sha256=f2104476f9425fb6dd8854b2f94a8c3c1076f9417edafc533674e006775a3b39`):
+
+- `cosine_12k_s10/model.pt` (`u=10200`, Syn `53.1%`, NYT `dev-121` `33.1%` / `40/121` / `1.851g`): `sha256=1a607ed59544a68b366885acc997d887c9635f2a2b29131097081f7ffb02393a`
+- `cosine_12k_s11/model.pt` (`u=7800`, Syn `55.2%`, NYT `dev-121` `33.9%` / `41/121` / `1.860g`): `sha256=61a4b7897cbabadd2c5265cf371edbd9888282d4a9199e681db79bf48d9baa15`
+- `cosine_12k_s12/model.pt` (`u=8100`, Syn `56.6%`, NYT `dev-121` `33.9%` / `41/121` / `1.926g`): `sha256=f3b3da5fe8830b5cf55e7e1e3c0816b874bcccd91c8ef0653d554aebc989c100`
+- `cosine_12k_s13/model.pt` (`u=7200`, Syn `56.6%`, NYT `dev-121` `31.4%` / `38/121` / `1.835g`): `sha256=b3a2c119f1231d09cc3208f507277de18dab60785b90a5c6afa56de4c1f3041e`
+- `cosine_12k_s14/model.pt` (`u=8100`, Syn `56.6%`, NYT `dev-121` `34.7%` / `42/121` / `1.909g`): `sha256=439f0afd851b49e825b96ab34d8ce5ae72cacea80233d2789067b3593dc36f65`
+
+---
+
+## 6. Synthetic Data Distribution vs. NYT `dev-121` Gap Audit (Handoff to `synthetic-v2`)
+
+Strictly using `data/datasets/full-v1/train/puzzles.json` (`16,000` groups), `data/datasets/pilot-v1/val/puzzles.json` (`580` groups), and `NYT dev-121` (`split_dates["test"]`, `484` groups; **`1,089` non-`test` NYT puzzles remain strictly sealed and uninspected**).
+
+### Color-Tier Generalization Drop (5-Seed `cosine_12k`)
+
+| Tier | Syn `val` (`580g`) | NYT `dev-121` (`484g`) | Gap (`NYT − Syn`) |
+|---|---:|---:|---:|
+| **Yellow** | 77.0% | **62.5%** | `-14.5pt` |
+| **Green** | 72.0% | **50.2%** | `-21.8pt` |
+| **Blue** | 70.6% | **38.5%** | **`-32.1pt`** |
+| **Purple** | 56.8% | **36.4%** | `-20.5pt` |
+
+### 16-Family Aligned Distribution & NYT Solve Rates (`cosine_12k`, 5 Seeds)
+
+| # | Group Family | `full-v1/train` (`16,000g`) | Syn `Y/G/B/P` | `pilot-v1/val` (`580g`) | `NYT dev-121` (`484g`) | NYT `Y/G/B/P` | NYT Solve |
+|---:|---|---:|---|---:|---:|---|---:|
+| **1a** | Synonyms, verb/adj sense & frames | `2,106` (`13.16%`) | `1531/575/0/0` | `80` (`13.79%`) | `124` (`25.62%`) | `59/47/16/2` | **69.5%** |
+| **1b** | Slang, colloquial idioms & metaphors | **`0` (`0.00%`)** | — | `0` (`0.00%`) | `19` (`3.93%`) | `8/5/6/0` | 40.0% |
+| **2a** | Taxonomic & everyday domain categories | `5,702` (`35.64%`) | `2464/3238/0/0` | `192` (`33.10%`) | `113` (`23.35%`) | `41/32/32/8` | 44.1% |
+| **2b** | Meronyms (parts/components/features) | `186` (`1.16%`) | `0/186/0/0` | `13` (`2.24%`) | `17` (`3.51%`) | `2/7/6/2` | 40.0% |
+| **3** | Polysemy, homonymy & `"what X refers to"` | `2,716` (`16.98%`) | `0/0/2148/568` | `20` (`3.45%`) | `23` (`4.75%`) | `0/3/4/16` | **28.7%** |
+| **4** | Open fill-in-the-blank (`X ___` / `___ X`) | `1,672` (`10.45%`) | `0/0/0/1672` | `40` (`6.90%`) | `34` (`7.02%`) | `0/1/3/30` | 34.1% |
+| **5** | Closed compounds & affixes (`X___` / `___X`) | `1,420` (`8.88%`) | `0/0/1199/221` | `8` (`1.38%`) | `11` (`2.27%`) | `0/1/1/9` | 38.2% |
+| **6a** | Brands, companies, sports teams & products | **`3` (`0.02%`)** | `0/0/3/0` | `0` (`0.00%`) | `15` (`3.10%`) | `2/5/8/0` | 40.0% |
+| **6b** | Encyclopedic people, works, media & places | `651` (`4.07%`) | `0/1/650/0` | `150` (`25.86%`) | `29` (`5.99%`) | `1/5/16/7` | 38.6% |
+| **7** | Pop-culture title words, stripped-`"The"` & story motifs | **`0` (`0.00%`)** | — | `0` (`0.00%`) | `18` (`3.72%`) | `1/1/9/7` | **15.6%** |
+| **8** | Physical, visual & functional object attributes | **`5` (`0.03%`)** | `5/0/0/0` | `0` (`0.00%`) | `26` (`5.37%`) | `6/8/9/3` | 43.8% |
+| **9** | Letter-edit (`+1` / `-1` / swap) of a category | `676` (`4.23%`) | `0/0/0/676` | `32` (`5.52%`) | `14` (`2.89%`) | `0/1/1/12` | 37.1% |
+| **10** | Starting / ending / hidden subword or truncation | `358` (`2.24%`) | `0/0/0/358` | `20` (`3.45%`) | `15` (`3.10%`) | `0/1/1/13` | 46.7% |
+| **11** | Homophones & letter/phonetic sound-alikes | **`39` (`0.24%`)** | `0/0/0/39` | `0` (`0.00%`) | `10` (`2.07%`) | `1/0/1/8` | **26.0%** |
+| **12** | Rhyme | `286` (`1.79%`) | `0/0/0/286` | `15` (`2.59%`) | `2` (`0.41%`) | `0/1/0/1` | 10.0% |
+| **13** | Anagrams, letter rules, grammar & abbreviations | `180` (`1.12%`) | `0/0/0/180` | `10` (`1.72%`) | `14` (`2.89%`) | `0/3/8/3` | 55.7% |
+
+### Five Prioritized `synthetic-v2` Data Targets
+
+1. **Rebalance Blue from `83.7%` lexical to encyclopedic/entity-rich pools:** In `full-v1/train`, `3,347 / 4,000` Blue groups are `polysemy`, `homonym`, or `compound_*`, leaving only `653` (`16.3%`) YAGO/encyclopedic groups (`entity_class = 44`, `instance_hyponym = 83`, `manufactured_by = 3`) — inverted relative to `pilot-v1/val` (`100%` encyclopedic Blue) and real NYT Blue (`brands/teams`, `pop culture`, `title/story motifs`).
+2. **Add missing high-frequency NYT families (`9.1%` combined, `~0%` in Synthetic):**
+   - **Title-fragments, stripped-`"The"` works & story/character motifs** (`0.00%` train vs. `3.72%` NYT, **`15.6%` solve — worst family**).
+   - **Physical, visual & functional object attributes** (`0.03%` train vs. `5.37%` NYT, `43.8%` solve).
+3. **Upsample severely under-represented families:** `homophone_of_set` (`0.24%` vs. `2.07%` NYT, **`13.3%` Purple solve** — consider pairing with a CMUdict phonetic channel), `brands/companies/teams` (`0.02%` vs. `3.10%`), `slang/idioms` (`0.00%` vs. `3.93%`), and `meronyms` (`1.16%` vs. `3.51%`).
+4. **Downsample over-represented synthetic biases:** dictionary `polysemy + homonym` (`16.98%` vs. `4.75%`), closed compounds (`8.88%` vs. `2.27%`), plain rhyme (`1.79%` vs. `0.41%`), and anagrams (`1.06%` vs. `0.00%` in `dev-121`).
+5. **Compose Purple wordplay over named entities & fixed idioms:** `43%` (`6/14`) of NYT letter-edit groups transform named entities/brands (vs. `0%` in synthetic `*_to_set`), and NYT uses category truncations (`"starts of U.S. states / monsters"`) alongside full-word embeddings.
+
 See [synthetic-arch-and-embeddings/report.md](../synthetic-arch-and-embeddings/report.md) for the full project progression and [token-quotient-factorial/report.md](../token-quotient-factorial/report.md) for the preceding token-quotient factorial study.

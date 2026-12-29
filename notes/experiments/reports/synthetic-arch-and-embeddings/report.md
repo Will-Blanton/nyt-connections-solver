@@ -556,15 +556,19 @@ Evaluated unpooled `Qwen/Qwen3-Embedding-4B` content-token quotient representati
 
 ---
 
-## Key Takeaways & Next Steps
+## Key Takeaways & Next Steps (Final `arch-exploration` Lock-In)
 
-1. **Best full-solve zero-shot models on NYT `test` (`121`):** `StandaloneCandidateGINE` + `Qwen/Qwen3-Embedding-4B` + `witnesses-26e` (**`33.9%`, `41/121`**, **`1.909g`** with `prob_mass`, **`1.876g` / `55.9%` conversion** with `peel_off_plackett_luce`) and `all-52e-sum16` (**`33.9%`, `41/121`**, `1.884g`), closely followed by `05_diff_mixed_1600` (**`33.1%`, `40/121`**, `1.876g`, `56.9%` conversion).
-2. **Best Syn `val` & 1st-guess models:** `09_vis_rendered_tiles` (**`59.3%`, `86/145`, `2.862g`** on Syn `val`, **`51.2%`**, `62/121` NYT 1st-guess) and `DisjointComplementGINE` (`disj-full-pl`: **`57.2%`**, `83/145`, `2.772g` on Syn `val`, **`52.9%`**, `64/121` zero-shot NYT 1st-guess; `30.6%` / `1.860g` full solves for `disj-comb-pl` under `current_board`).
-3. **Where to push next (keeping the `1,089` non-`test` NYT puzzles strictly sealed for final one-shot eval):**
-   - **Test `clip_tile_image_cosine` edge `26` alone (zero `512-d` visual node residual)** across multiple seeds, since zeroing the visual node residual raised `s10` NYT `dev-121` (`30.6% → 33.1%`) while avoiding synthetic tier-font skew.
-   - **Always compare promising changes across ≥3–5 matched seeds on `pilot-v1/val` + `dev-121`** (`base_26e` 5-seed mean is `30.41% ± 1.69%`, so single-seed `33.9%` was a high draw).
-   - **Test Wiktionary `SpecificPhraseCompletions`** (exact 4-word phrase witness overrides), residual-scale `base + α * delta` on `disj-full-pl`, and **`Qwen/Qwen3-Embedding-8B` (`4096-d`)**.
-   - **Final evaluation only (once frozen):** run the chosen model(s) once on the untouched **`1,089` sealed NYT puzzles** (`exclude split_dates["test"]`).
+1. **Locked `arch-exploration` baseline (`QuotientGridCandidateGINE`, `quotient_16e`, `cosine_12k`):**
+   - `713,900` trainable params, `6` `PrunedLexicalSubset` edges + `2` centered single-line CLIP CLS cosines + `360`-param transpose-symmetric `7×7` ViT cosine-grid adapter (**zero deterministic orthographic rules**), `peel_off_plackett_luce(floor_weight=0.1, floor_beta=0.1, bipart_weight=0.25)`, and deterministic `300`-step warmup + `12,000`-step cosine LR decay (`--updates 12000 --warmup-steps 300 --cosine-lr`).
+   - **5-seed (`10..14`) zero-shot NYT `dev-121`:** **`33.39% ± 1.25%`** (`[40, 41, 41, 38, 42]/121`, `+0.99pt` over `fixed_6k` `32.40% ± 1.97%`, `+2.98pt` over `base_26e` `30.41% ± 1.69%`), **`1.876` mean groups**, **`47.8%` 1st-guess**, Y/G/B/P = **`62.5% / 50.2% / 38.5% / 36.4%`**.
+   - Tracked reproduction command and local checksums live below and in [horizon-and-boundary-cut-studies/report.md](../horizon-and-boundary-cut-studies/report.md).
+2. **Rejected default additions on `arch-exploration`:**
+   - **Unconditional BPE token quotients (`tokA`/`tokB`/`tokAB`) on `CandidateGINE`:** helped multiword NYT tiles (`+2.8pt`) but hurt `single_word_only` (`87.6%` of NYT, `-3.8 to -5.4pt`). Keep optional/multiword-gated only ([token-quotient-factorial/report.md](../token-quotient-factorial/report.md)).
+   - **Complement / `4 × (N−4)` boundary-cut heads (`DisjointComplementGINE`, `QuotientCutMarginGINE`, `QuotientBoundaryCutGINE`):** slashed synthetic `val_loss` (`2.4435 → 2.1293`) and helped NYT `wordplay`/`Purple`, but over-penalized broad semantic spillover on NYT Yellow (`64.5% → 53.7–60.5%`), trailing quartet-local `cosine_12k` (`33.39%`) by `-1.32` to `-3.14pt`. Beam search (`beam_width=20`) handles global disjointness cleanly.
+   - **Validation-driven `ReduceLROnPlateau` (`plateau_18k`):** hit the lowest synthetic `val_loss` (`2.3819`) but over-adapted to the 145-puzzle `pilot-v1/val` split (`31.07% ± 3.99%` NYT).
+3. **Next branch (`synthetic-v2`) — fix Blue/Purple synthetic generator coverage & skew:**
+   - Highest-leverage gap is **data distribution**, not architecture: Blue drops `-32.1pt` from Syn `val` (`70.6%`) to NYT `dev-121` (`38.5%`), and Purple sits lowest on both (`56.8%` / `36.4%`). Priority targets (full 16-family table in [horizon-and-boundary-cut-studies/report.md](../horizon-and-boundary-cut-studies/report.md)): rebalance Blue away from `83.7%` lexical `polysemy`/`homonym`/`compound_*` toward YAGO entities/brands/teams, add title-word/stripped-`"The"`/story motifs (`0%` train vs. `3.72%` NYT, `15.6%` solve) and physical object attributes (`0.03%` vs. `5.37%`), upsample `homophone_of_set` (`0.24%` vs. `2.07%`, `13.3%` Purple solve; consider pairing with a CMUdict phonetic channel), slang (`0%` vs. `3.93%`), and meronyms (`1.16%` vs. `3.51%`), and compose Purple wordplay over named entities.
+   - **Always compare changes across ≥3–5 matched seeds on `pilot-v1/val` + `dev-121`**, and keep the untouched **`1,089` non-`test` NYT puzzles strictly sealed (`UNTESTED_SEALED`)** for one-shot final evaluation only.
 
 ## Reproduction Commands & Artifacts
 
