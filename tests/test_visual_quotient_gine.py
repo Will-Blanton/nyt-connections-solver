@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 import torch
@@ -24,7 +25,7 @@ from nyt_connections_solver.edge_features import (
     render_tile_fixed_font_1line,
     render_tile_tight_crop_1line,
 )
-from nyt_connections_solver.graph_features import build_graph_features
+from nyt_connections_solver.graph_features import build_graph_features, build_pruned_quotient_features
 from nyt_connections_solver.graph_models import QuotientGridCandidateGINE
 from nyt_connections_solver.harness import SearchHarness
 from nyt_connections_solver.training import candidate_artifacts
@@ -164,6 +165,59 @@ class VisualQuotientGINETests(unittest.TestCase):
         res = harness.solve(words)
         self.assertEqual(len(res.best_groups), 4)
         self.assertEqual(set(w for g in res.best_groups for w in g), set(words))
+
+    def test_eval_synthetic_gine_quotient_feature_and_checkpoint_roundtrip(self):
+        scripts_dir = str(Path(__file__).resolve().parents[1] / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from eval_synthetic_gine import build_experiment_model, evaluate_puzzles
+        from nyt_connections_solver.evaluation.search import Puzzle
+
+        words = [
+            "alpha", "beta", "gamma", "delta",
+            "red", "blue", "green", "yellow",
+            "cat", "dog", "bird", "fish",
+            "apple", "pear", "plum", "peach",
+        ]
+        groups = tuple(tuple(words[i : i + 4]) for i in range(0, 16, 4))
+        puzzle = Puzzle("test-0", tuple(words), frozenset(map(frozenset, groups)), groups)
+
+        enc = _DummyEncoder()
+        tight, fixed, cols7 = _synthetic_visual_maps(words)
+        centering = fit_visual_centering(words, tight, fixed, cols7)
+        nodes, edges, meta = build_pruned_quotient_features(
+            enc, "dummy", centering,
+            tight_cls_map=tight, fixed_cls_map=fixed, cols7_map=cols7,
+            allow_lazy_encode=False, revision="1",
+        )
+        self.assertEqual(meta["preset"], "quotient_16e")
+        self.assertEqual(edges.dim, 57)
+        self.assertEqual(edges.model_options["edge_dim"], 16)
+
+        artifacts = candidate_artifacts()
+        model_config = {"in_dim": nodes.dim, **edges.model_options}
+        model = build_experiment_model("QuotientGridCandidateGINE", model_config, artifacts[4]["idx"], seed=10)
+        self.assertEqual(model.adapter_param_count, 360)
+        self.assertEqual(model.edge_dim, 16)
+
+        ev_before = evaluate_puzzles(model, nodes, edges, [puzzle], "cpu", beam_width=4, max_mistakes=4, seed=0)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ckpt_path = Path(tmpdir) / "model.pt"
+            torch.save(
+                {
+                    "model_class": "QuotientGridCandidateGINE",
+                    "model_config": model_config,
+                    "model_state_dict": model.state_dict(),
+                    "visual_centering": centering,
+                },
+                ckpt_path,
+            )
+            payload = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+            reloaded = build_experiment_model(payload["model_class"], payload["model_config"], artifacts[4]["idx"], seed=0)
+            reloaded.load_state_dict(payload["model_state_dict"], strict=True)
+            ev_after = evaluate_puzzles(reloaded, nodes, edges, [puzzle], "cpu", beam_width=4, max_mistakes=4, seed=0)
+        self.assertEqual(ev_before["games"][0]["solved_colors"], ev_after["games"][0]["solved_colors"])
+        self.assertEqual(ev_before["summary"]["mean_correct_groups"], ev_after["summary"]["mean_correct_groups"])
 
 
 if __name__ == "__main__":

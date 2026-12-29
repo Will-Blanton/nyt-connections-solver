@@ -30,8 +30,14 @@ from nyt_connections_solver.evaluation.feedback import evaluate_feedback_games
 from nyt_connections_solver.evaluation.search import Puzzle
 from nyt_connections_solver.feedback_search import FeedbackSearchHarness
 from nyt_connections_solver.edge_features.resources import letters
+from nyt_connections_solver.edge_features.visual_quotient import (
+    ALLOWED_EXTRA_DISCRETE,
+    DEFAULT_CLIP_MODEL,
+    VisualQuotientGridComposer,
+    fit_visual_centering,
+)
 from nyt_connections_solver.feature_cache import TensorCache
-from nyt_connections_solver.graph_features import build_graph_features
+from nyt_connections_solver.graph_features import build_graph_features, build_pruned_quotient_features
 from nyt_connections_solver.graph_models import (
     BoardGINE,
     DisjointComplementGINE,
@@ -61,6 +67,46 @@ EDGE_MODEL_CLASSES = {
     'RelationalGraphTransformer',
     'QuotientGridCandidateGINE',
 }
+
+
+def _prepare_visual_centering_and_maps(
+    train_words: list[str],
+    *,
+    centering_path: Path | None,
+    clip_model_id: str,
+    device: torch.device,
+):
+    """Load pre-fitted visual centering or fit it strictly on training-split words."""
+    if centering_path is not None:
+        centering = torch.load(centering_path, map_location='cpu', weights_only=True)
+        return centering, None, None, None
+
+    class _BootstrapBase:
+        dim = 0
+        providers = ()
+        feature_names = ()
+        cache = None
+        configuration = []
+        candidate_feature_channels = ()
+
+    zero_center = {
+        'mu_tight': torch.zeros(512),
+        'mu_fixed': torch.zeros(512),
+        'mu_cols7': torch.zeros(7, 512),
+    }
+    bootstrap = VisualQuotientGridComposer(
+        _BootstrapBase(),
+        zero_center,
+        clip_model_id=clip_model_id,
+        device=device,
+        allow_lazy_encode=True,
+    )
+    ordered = sorted(set(train_words))
+    bootstrap._ensure_words(ordered)
+    centering = fit_visual_centering(
+        ordered, bootstrap.tight_cls_map, bootstrap.fixed_cls_map, bootstrap.cols7_map
+    )
+    return centering, bootstrap.tight_cls_map, bootstrap.fixed_cls_map, bootstrap.cols7_map
 
 
 def build_experiment_model(model_class: str, model_config: dict, group_idx: torch.Tensor, seed: int):
@@ -665,8 +711,15 @@ def main():
                         help='Also run full feedback-search game eval on --val-json')
     parser.add_argument('--model-class',
                         choices=('StandaloneCandidateGINE', 'DisjointComplementGINE', 'BoardGINE',
-                                 'RelationalGraphTransformer', 'SetTransformer', 'ModernSetTransformer'),
+                                 'RelationalGraphTransformer', 'SetTransformer', 'ModernSetTransformer',
+                                 'QuotientGridCandidateGINE'),
                         default='StandaloneCandidateGINE')
+    parser.add_argument('--pruned-extra-discrete', nargs='*', choices=ALLOWED_EXTRA_DISCRETE, default=(),
+                        help='Optional extra vocabulary-free discrete channels for QuotientGridCandidateGINE (e.g. exact_anagram)')
+    parser.add_argument('--visual-centering-path', type=Path, default=None,
+                        help='Optional pre-fitted visual_centering_vtrain.pt for QuotientGridCandidateGINE; fitted strictly on training-split words when omitted')
+    parser.add_argument('--clip-model', type=str, default=DEFAULT_CLIP_MODEL,
+                        help='CLIP vision backbone for QuotientGridCandidateGINE rendered single-line tiles')
     parser.add_argument('--attn-width', type=int, default=256)
     parser.add_argument('--attn-layers', type=int, default=2)
     parser.add_argument('--subset-layers', type=int, default=1)
@@ -788,32 +841,68 @@ def main():
 
     if args.eval_checkpoint:
         checkpoint = torch.load(args.eval_checkpoint, map_location='cpu', weights_only=True)
-        ckpt_class = checkpoint['model_class']
+        ckpt_class = checkpoint.get('model_class') or args.model_class
         ckpt_uses_edges = ckpt_class in EDGE_MODEL_CLASSES
+        f_meta = checkpoint.get('feature_metadata') or {}
+        f_opts = f_meta.get('options') or {}
+        ckpt_emb_name = (
+            checkpoint.get('embedding_model_name')
+            or args.embedding_model
+            or ('Qwen/Qwen3-Embedding-4B' if ckpt_class == 'QuotientGridCandidateGINE' else config['embedding_model_name'])
+        )
+        ckpt_emb_rev = (
+            f_opts.get('revision')
+            or args.embedding_revision
+            or ('5cf2132abc99cad020ac570b19d031efec650f2b' if ckpt_class == 'QuotientGridCandidateGINE' else config['feature_options']['revision'])
+        )
         if args.cache_only:
             ckpt_emb_dim = (
-                checkpoint['feature_metadata'].get('nodes', {}).get('embedding', {}).get('dim')
-                or infer_cache_embed_dim(checkpoint['embedding_model_name'], config, args.cache_embed_dim)
+                f_meta.get('nodes', {}).get('embedding', {}).get('dim')
+                or infer_cache_embed_dim(ckpt_emb_name, config, args.cache_embed_dim)
             )
             encoder = CacheOnlyEncoder(ckpt_emb_dim)
         else:
             encoder = load_sentence_encoder(
-                checkpoint['embedding_model_name'],
-                checkpoint['feature_metadata']['options']['revision'],
+                ckpt_emb_name,
+                ckpt_emb_rev,
                 device,
                 gpu_embed_layers=args.gpu_embed_layers,
             )
-        nodes, edges, _ = build_graph_features(
-            encoder,
-            checkpoint['embedding_model_name'],
-            cache_dir=args.cache_dir,
-            **checkpoint['feature_metadata']['options'],
-        )
-        if checkpoint['feature_metadata'].get('nodes', {}).get('type') == 'multimodal_nodes':
+        if ckpt_class == 'QuotientGridCandidateGINE':
+            if args.visual_centering_path is not None:
+                centering = torch.load(args.visual_centering_path, map_location='cpu', weights_only=True)
+            elif checkpoint.get('visual_centering') is not None:
+                centering = checkpoint['visual_centering']
+            elif (args.eval_checkpoint.parent / 'visual_centering_vtrain.pt').is_file():
+                centering = torch.load(args.eval_checkpoint.parent / 'visual_centering_vtrain.pt', map_location='cpu', weights_only=True)
+            else:
+                raise ValueError('QuotientGridCandidateGINE checkpoint requires --visual-centering-path, embedded visual_centering, or sibling visual_centering_vtrain.pt')
+            extra_discrete = tuple(f_meta.get('extra_discrete_names', args.pruned_extra_discrete))
+            clip_model = f_meta.get('clip_model_id', args.clip_model)
+            nodes, edges, _ = build_pruned_quotient_features(
+                encoder,
+                ckpt_emb_name,
+                centering,
+                extra_discrete_names=extra_discrete,
+                clip_model_id=clip_model,
+                device=device,
+                cache_dir=args.cache_dir,
+                revision=ckpt_emb_rev,
+                char_dim=f_opts.get('char_dim', config['feature_options']['char_dim']),
+                min_fragment_length=f_opts.get('min_fragment_length', config['feature_options'].get('min_fragment_length', 3)),
+            )
+        else:
+            nodes, edges, _ = build_graph_features(
+                encoder,
+                ckpt_emb_name,
+                cache_dir=args.cache_dir,
+                **f_opts,
+            )
+        if f_meta.get('nodes', {}).get('type') == 'multimodal_nodes':
             nodes = MultiModalNodeFeatures(
                 nodes.embeddings,
-                phon_dim=checkpoint['feature_metadata']['nodes']['phon_dim'],
-                max_chars=checkpoint['feature_metadata']['nodes']['max_chars'],
+                phon_dim=f_meta['nodes']['phon_dim'],
+                max_chars=f_meta['nodes']['max_chars'],
             )
         active_edges = edges if ckpt_uses_edges else None
         eval_val_puzzles = None
@@ -827,7 +916,7 @@ def main():
             prewarm_embeddings(
                 nodes.embeddings, eval_words, active_edges,
                 uses_edges=ckpt_uses_edges,
-                min_fragment_length=checkpoint['feature_metadata']['options'].get('min_fragment_length', 3),
+                min_fragment_length=f_opts.get('min_fragment_length', 3),
             )
         seen_eval = set()
         eval_lists = list(eval_nyt_sets.values())
@@ -842,12 +931,20 @@ def main():
                         active_edges.encode(puzzle.words)
                         if active_edges.candidate_feature_channels:
                             active_edges.encode_candidates(puzzle.words)
+        if ckpt_class == 'QuotientGridCandidateGINE' and active_edges is not None:
+            active_edges._clip_model = None
+            active_edges._clip_processor = None
         encoder.to('cpu')
         if device.type == 'cuda':
             torch.cuda.empty_cache()
         artifacts = candidate_artifacts()
-        model = build_experiment_model(ckpt_class, checkpoint['model_config'], artifacts[4]['idx'], 0)
-        model.load_state_dict(checkpoint['model_state_dict'])
+        ckpt_model_cfg = checkpoint.get('model_config') or {
+            **config['model_config'],
+            'in_dim': nodes.dim,
+            **(active_edges.model_options if active_edges is not None else {}),
+        }
+        model = build_experiment_model(ckpt_class, ckpt_model_cfg, artifacts[4]['idx'], 0)
+        model.load_state_dict(checkpoint['model_state_dict'], strict=True)
         model.eval()
         if eval_val_puzzles is not None:
             print(
@@ -893,6 +990,14 @@ def main():
 
     if args.model_class == 'StandaloneCandidateGINE':
         model_config = dict(config['model_config'])
+    elif args.model_class == 'QuotientGridCandidateGINE':
+        extra_discrete = tuple(args.pruned_extra_discrete)
+        model_config = {
+            **config['model_config'],
+            'prefix_edge_dim': 8 + len(extra_discrete),
+            'out_quotient_dim': 8,
+            'candidate_edge_channels': [5],
+        }
     elif args.model_class == 'DisjointComplementGINE':
         model_config = {
             **config['model_config'],
@@ -987,12 +1092,37 @@ def main():
             device,
             gpu_embed_layers=args.gpu_embed_layers,
         )
-    nodes, edges, metadata = build_graph_features(
-        encoder,
-        emb_name,
-        cache_dir=args.cache_dir,
-        **feature_options,
-    )
+    visual_centering = None
+    if args.model_class == 'QuotientGridCandidateGINE':
+        train_words = sorted({w for group in train_frame['connections'] for w in group})
+        visual_centering, t_map, f_map, c_map = _prepare_visual_centering_and_maps(
+            train_words,
+            centering_path=args.visual_centering_path,
+            clip_model_id=args.clip_model,
+            device=device,
+        )
+        nodes, edges, metadata = build_pruned_quotient_features(
+            encoder,
+            emb_name,
+            visual_centering,
+            extra_discrete_names=tuple(args.pruned_extra_discrete),
+            tight_cls_map=t_map,
+            fixed_cls_map=f_map,
+            cols7_map=c_map,
+            clip_model_id=args.clip_model,
+            device=device,
+            cache_dir=args.cache_dir,
+            revision=emb_rev,
+            char_dim=feature_options['char_dim'],
+            min_fragment_length=feature_options.get('min_fragment_length', 3),
+        )
+    else:
+        nodes, edges, metadata = build_graph_features(
+            encoder,
+            emb_name,
+            cache_dir=args.cache_dir,
+            **feature_options,
+        )
     if args.model_class == 'ModernSetTransformer' and args.fusion_mode != 'none':
         nodes = MultiModalNodeFeatures(nodes.embeddings)
         model_config['in_dim'] = nodes.dim
@@ -1009,23 +1139,27 @@ def main():
         args.include_edit_targets,
     ))
     if uses_edges:
-        model_config['edge_dim'] = edges.dim
-        if edges.candidate_feature_channels:
-            if args.model_class not in ('StandaloneCandidateGINE', 'DisjointComplementGINE'):
-                raise ValueError('Candidate witness channels currently require StandaloneCandidateGINE or DisjointComplementGINE')
+        if args.model_class == 'QuotientGridCandidateGINE':
             model_config.update(edges.model_options)
-        if args.edge_summary_width > 0:
-            if args.model_class not in ('StandaloneCandidateGINE', 'DisjointComplementGINE'):
-                raise ValueError('--edge-summary-width currently requires StandaloneCandidateGINE or DisjointComplementGINE')
-            model_config['edge_summary_width'] = args.edge_summary_width
-        base_names = config['edge_feature_names']
-        actual_names = list(edges.feature_names)
-        if not extra_edges_enabled and actual_names != base_names:
-            raise ValueError('Edge feature definitions differ from config/gine-baseline.json')
-        if extra_edges_enabled and actual_names[:len(base_names)] != base_names:
-            raise ValueError('Leading core edge channels must match config/gine-baseline.json')
+        else:
+            model_config['edge_dim'] = edges.dim
+            if edges.candidate_feature_channels:
+                if args.model_class not in ('StandaloneCandidateGINE', 'DisjointComplementGINE'):
+                    raise ValueError('Candidate witness channels currently require StandaloneCandidateGINE or DisjointComplementGINE')
+                model_config.update(edges.model_options)
+            if args.edge_summary_width > 0:
+                if args.model_class not in ('StandaloneCandidateGINE', 'DisjointComplementGINE'):
+                    raise ValueError('--edge-summary-width currently requires StandaloneCandidateGINE or DisjointComplementGINE')
+                model_config['edge_summary_width'] = args.edge_summary_width
+            base_names = config['edge_feature_names']
+            actual_names = list(edges.feature_names)
+            if not extra_edges_enabled and actual_names != base_names:
+                raise ValueError('Edge feature definitions differ from config/gine-baseline.json')
+            if extra_edges_enabled and actual_names[:len(base_names)] != base_names:
+                raise ValueError('Leading core edge channels must match config/gine-baseline.json')
     if (
         uses_edges
+        and args.model_class != 'QuotientGridCandidateGINE'
         and not extra_edges_enabled
         and emb_name == config['embedding_model_name']
         and metadata != config['feature_metadata']
@@ -1113,6 +1247,9 @@ def main():
                         active_edges.encode_candidates(puzzle.words)
     print(f'Features prepared/cached in {perf_counter() - t0:.1f}s', flush=True)
 
+    if args.model_class == 'QuotientGridCandidateGINE' and active_edges is not None:
+        active_edges._clip_model = None
+        active_edges._clip_processor = None
     encoder.to('cpu')
     if device.type == 'cuda':
         torch.cuda.empty_cache()
@@ -1181,22 +1318,24 @@ def main():
             log_every=args.eval_every,
         )
 
+    if visual_centering is not None:
+        torch.save(visual_centering, args.output_dir / 'visual_centering.pt')
     checkpoint_path = args.output_dir / 'model.pt'
-    torch.save(
-        {
-            'model_class': args.model_class,
-            'model_config': model_config,
-            'model_state_dict': model.state_dict(),
-            'embedding_model_name': emb_name,
-            'feature_metadata': metadata,
-            'edge_feature_names': list(edges.feature_names) if uses_edges else [],
-            'dataset_path': str((ROOT / config['dataset_path']).resolve()),
-            'split_dates': splits,
-            'training_config': {**training, 'run_meta': run_meta},
-            'training_summary': train_summary,
-        },
-        checkpoint_path,
-    )
+    checkpoint_payload = {
+        'model_class': args.model_class,
+        'model_config': model_config,
+        'model_state_dict': model.state_dict(),
+        'embedding_model_name': emb_name,
+        'feature_metadata': metadata,
+        'edge_feature_names': list(edges.feature_names) if uses_edges else [],
+        'dataset_path': str((ROOT / config['dataset_path']).resolve()),
+        'split_dates': splits,
+        'training_config': {**training, 'run_meta': run_meta},
+        'training_summary': train_summary,
+    }
+    if visual_centering is not None:
+        checkpoint_payload['visual_centering'] = visual_centering
+    torch.save(checkpoint_payload, checkpoint_path)
     with checkpoint_path.open('rb') as stream:
         checksum = hashlib.file_digest(stream, 'sha256').hexdigest()
     write_json(args.output_dir / 'training-summary.json', train_summary)

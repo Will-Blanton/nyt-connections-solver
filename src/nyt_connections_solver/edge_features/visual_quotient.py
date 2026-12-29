@@ -189,7 +189,8 @@ class PrunedLexicalSubset(EdgeFeatureComposer):
 
     @property
     def model_options(self):
-        return dict(self.base_edges.model_options)
+        return ({"candidate_edge_channels": list(self.candidate_feature_channels)}
+                if self.candidate_feature_channels else {})
 
     def encode(self, words, _node_features=None):
         base = self.base_edges.encode(words, _node_features)

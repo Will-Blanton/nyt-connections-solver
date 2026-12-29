@@ -46,6 +46,10 @@
     - **`stage3a_corpfree14_only` (zero WordNet-gated ortho, zero visual)** matched `base_26e` on NYT `dev-121` (`30.30%`, `1.79g` vs. `30.03%`, `1.76g`) while dropping `-4.60 pts` on Syn `val` (`56.09% → 51.49%`), confirming WordNet generator–feature circularity; **`stage3d_base26_spatial10` (`36e`, `0` adapter params)** hit `59.31% ± 0.00%` Syn `val` (`86/145` on all 3 seeds) and **`32.23% ± 1.43%` (`1.83g`)** on NYT `dev-121`.
 11. **5-seed (`10..14`) confirmation & lock-in — `quotient_16e` (`QuotientGridCandidateGINE`, `713,900p`, `360`-param adapter, ZERO orthographic edges):**
     - **Gate PASS & locked:** `quotient_16e` beat `base_26e` on **`val_loss` (`2.4435 vs. 2.4961`, `-0.0526`, 5/5 seeds)**, **Purple `ortho_strict` (`51.64% vs. 48.66%`)**, **NYT `dev-121` solve (`32.40% ± 1.97% vs. 30.41% ± 1.69%`, `+1.98%`, `3 W / 2 T / 0 L`)**, and **NYT mean groups (`1.858 vs. 1.775`, `+0.083g`)**. `pruned_17e` (`+exact_anagram`) also passed (`vl = 2.4310`, `NYT = 31.24%`, `1.838g`) and stays opt-in; `pruned_19e` (`+palindromes/double_pairs`) failed NYT (`29.59% ± 4.87%`). Locked in `src/nyt_connections_solver/{edge_features/visual_quotient.py,graph_models.py,graph_features.py}`, `scripts/eval_synthetic_gine.py`, `tests/test_visual_quotient_gine.py`, and `weights/arch-eval/pruned-quotient-locked/` (`5/5` `strict=True` verified; `1,089` NYT holdout still sealed).
+12. **48-cell Token Quotient (Design A vs. B vs. A+B) × Visual Quotient Ablation × Architecture (`gine` vs. `rgt`) factorial study (`42` new runs, `4h 37m`):**
+    - **Visual-only `gine__vis_none` (`quotient_16e`) stays #1 (`32.51% ± 2.66%`, `1.85g`).** Adding any token quotient (`tokA`, `tokB`, `tokAB`) to `gine` slashed synthetic `val_loss` (`-0.070 to -0.196`) and helped NYT **`has_multiword_tile` (`35.6% → 38.3%`, `+2.8 pts`)**, **yet hurt `single_word_only` (`87.6%` of NYT, `47.9% → 42.5% / 44.1%`)** and overall NYT `dev-121` (`-2.75 to -4.41 pts` with `vis`).
+    - **Opposite effect on `RelationalGraphTransformer` (`rgt`):** adding token quotients slashed overfitting (`final_gap: +0.842 → +0.535`) and improved NYT `dev-121` across every contrast — **`rgt__vis_tokA` (`0p` Design A + `360p` vis) jumped `+7.44 pts` (`19.28% → 26.72% ± 0.48%`, 3/3 wins, Purple `23.7% → 33.1%`, NYT `wordplay +14.5 pts`, `phrase +9.7 pts`)**, narrowing `gine − rgt` from `+13.22` to `+2.20 pts`.
+    - **Design B (`432p` `4×4` conv) rediscovered Design A's invariants (`r = 0.85–0.93`), making `tokAB` redundant/worse.** Full details and parameter specs in [token-quotient-factorial/report.md](../token-quotient-factorial/report.md) (`1,089` NYT holdout still sealed).
 
 ---
 
@@ -508,9 +512,44 @@ All 12 runs trained strictly on `data/datasets/full-v1/train/puzzles.json` (`4,0
 | `pruned_17e` *(opt-in)* | 17 | 714,092 | **2.4310 ± 0.0177** | **-0.0652 (5/5)** | 54.76% ± 1.15% | 50.7% / 74.7% / **52.5%** | 31.24% ± 1.79% | +0.83% (3W/1T/1L) | 1.838 / 46.0% | 62.6 / **48.4** / **38.7** / 34.0 |
 | `pruned_19e` *(rejected)* | 19 | 714,476 | 2.4428 ± 0.0116 | -0.0533 (5/5) | 55.03% ± 2.09% | 51.3% / **78.7%** / 50.0% | 29.59% ± 4.87% | -0.83% (2/5) | 1.777 / 44.6% | 60.3 / 46.4 / 37.7 / 33.2 |
 
-Locked as first-class `QuotientGridCandidateGINE` (`src/nyt_connections_solver/graph_models.py`) + `VisualQuotientGridComposer` / `PrunedLexicalSubset` (`src/nyt_connections_solver/edge_features/visual_quotient.py`) + `build_pruned_quotient_features` (`src/nyt_connections_solver/graph_features.py`), with canonical 5-seed bundle in `weights/arch-eval/pruned-quotient-locked/` (`5/5` `strict=True`, `visual_centering_vtrain.pt` from `20,488` `full-v1/train` words, `sealed_nyt_1089_status: "UNTESTED_SEALED"`).
+Locked as first-class `QuotientGridCandidateGINE` (`src/nyt_connections_solver/graph_models.py`) + `VisualQuotientGridComposer` / `PrunedLexicalSubset` (`src/nyt_connections_solver/edge_features/visual_quotient.py`) + `build_pruned_quotient_features` (`src/nyt_connections_solver/graph_features.py`), directly runnable via `scripts/eval_synthetic_gine.py --model-class QuotientGridCandidateGINE`. Canonical git-ignored 5-seed bundle in `weights/arch-eval/pruned-quotient-locked/` (`5/5` `strict=True`, `sealed_nyt_1089_status: "UNTESTED_SEALED"`):
+
+- `visual_centering_vtrain.pt` (`20,488` `full-v1/train` words): `sha256=f2104476f9425fb6dd8854b2f94a8c3c1076f9417edafc533674e006775a3b39`
+- `seed_10.pt` (`u=4200`, Syn `55.9%`, NYT `dev-121` `35.5%` / `1.926g`): `sha256=136e6a2aaca43a6ec31c6a3399915c808d329d6493642c93bfd467bd1e1c940f`
+- `seed_11.pt` (`u=2700`, Syn `55.9%`, NYT `dev-121` `30.6%` / `1.876g`): `sha256=89fd8e74c98428c279df3eff6cb613a07ac65a83c8b3317a3ed41c07d0137a46`
+- `seed_12.pt` (`u=3000`, Syn `55.2%`, NYT `dev-121` `31.4%` / `1.760g`): `sha256=1d1bf6e0404f41500e8f4009a2d140ec34cbf947f13623863c366a1f0c136454`
+- `seed_13.pt` (`u=3300`, Syn `55.9%`, NYT `dev-121` `31.4%` / `1.843g`): `sha256=11b5426f091b75ac8ab7098c2ec5a02f2590946aab512c17dd0ec36090721a7e`
+- `seed_14.pt` (`u=6000`, Syn `53.8%`, NYT `dev-121` `33.1%` / `1.884g`): `sha256=c0e759ddeb739487defa1be9e9a24b13a9ab417922de2fbfd47042d0d8c3dfe8`
 
 Full local artifacts: `experiments/overnight-20261227/{TRACKER.md,REPORT.md,TILE_AUDIT_TRACKER.md,TILE_AUDIT_REPORT.md,tile_forensics.json,tile_multiseed_manifest.json,ORTHO_VISUAL_TRACKER.md,ORTHO_VISUAL_REPORT.md,debiased_tile_probes.json,ortho_visual_manifest.json,PAIRWISE_VISUAL_TRACKER.md,PAIRWISE_VISUAL_REPORT.md,pairwise_visual_manifest.json,pairwise_visual_diagnostics.json,QUOTIENT_INVARIANTS_TRACKER.md,QUOTIENT_INVARIANTS_REPORT.md,quotient_invariants_manifest.json,quotient_invariants_diagnostics.json,PRUNED_LOCKIN_TRACKER.md,PRUNED_LOCKIN_REPORT.md,pruned_lockin_manifest.json,runs/*/,tile_audit_runs/*/,ortho_visual_runs/*/,pairwise_visual_runs/*/,quotient_invariants_runs/*/,pruned_lockin_runs/*/}`.
+
+---
+
+## 12. Token Quotient × Visual Quotient Ablation × Architecture Factorial (`48` Cells, `seeds 10..12`, 2026-12-29)
+
+Evaluated unpooled `Qwen/Qwen3-Embedding-4B` content-token quotient representations (`21,453` exact words = `V_train ∪ V_val ∪ V_nyt121`; `1,089` non-`test` NYT puzzles remain strictly sealed; `82.5%` with `L >= 2` BPE tokens; `V_train` position-debiased centering `‖μ_pos‖ = [0.968, 0.703, 0.703]`, `‖μ_tok2‖ = 0.050`, `‖μ_sent‖ = 0.762`) across a full `2 × 2 × 4` factorial (`gine` vs. `WitnessRelationalGraphTransformer` `rgt`; `novis` vs. `vis` `360p` `7×7` quotient; `none`, **Design A** `tokA` [`0p` mask-aware `[1-gram, 2-gram]` invariants], **Design B** `tokB` [`432p` transpose-symmetric `Conv2d(4→8, k=3)` over resampled `2×4×4` cosine/residual grid], and `tokAB`).
+
+| Arm (`n=3`) | Edge Dim | `val_loss` | Gap (`vl−tr`) | Syn `val` (`145`) | NYT `dev-121` | NYT Grp / 1st | NYT `phrase` / `wordplay` / `entity` / `sem` | NYT `mw` / `sw` |
+|---|---:|---:|---:|---:|---:|---:|---|---|
+| `gine__novis_none` *(reused)* | 6 | 2.5483 ± 0.0157 | -0.092 | 48.28% | 27.82% ± 1.26% | 1.69 / **47.7%** | 27.8 / 31.6 / 31.1 / 47.5 | 37.2 / 42.9 |
+| `gine__novis_tokA` | 14 | 2.3523 ± 0.0090 | -0.090 | 51.49% | 27.82% ± 0.95% | 1.69 / 46.3% | 26.4 / 29.9 / 32.8 / 47.6 | 34.4 / 43.3 |
+| `gine__novis_tokB` | 14 | 2.3811 ± 0.0084 | -0.089 | 51.03% | 24.79% ± 1.43% | 1.64 / 45.5% | 25.0 / 29.1 / 31.1 / 46.5 | 33.9 / 42.1 |
+| `gine__novis_tokAB` | 22 | 2.3704 ± 0.0033 | -0.102 | 51.95% | 24.24% ± 1.72% | 1.58 / 42.7% | 19.4 / 26.5 / 31.1 / 45.3 | 36.1 / 39.9 |
+| **`gine__vis_none` *(LOCKED)*** | **16** | 2.4383 ± 0.0208 | -0.053 | 55.63% | **32.51% ± 2.66%** | **1.85** / 46.3% | **30.6 / 38.5 / 37.8 / 51.0** | 35.6 / **47.9** |
+| `gine__vis_tokA` | 24 | **2.3343 ± 0.0095** | -0.102 | 55.17% | 28.93% ± 2.19% | 1.68 / 41.9% | 25.0 / 31.6 / 31.1 / 47.6 | **38.3** / 42.5 |
+| `gine__vis_tokB` | 24 | 2.3681 ± 0.0144 | -0.092 | **57.70%** | 29.75% ± 1.65% | 1.74 / 41.3% | 24.3 / 31.6 / 33.9 / 49.2 | **38.3** / 44.1 |
+| `gine__vis_tokAB` | 32 | 2.3397 ± 0.0032 | -0.109 | 56.32% | 28.10% ± 1.43% | 1.70 / 42.4% | 27.8 / 32.5 / 31.1 / 47.9 | 36.7 / 43.4 |
+| `rgt__novis_none` | 6 | 2.2183 ± 0.0196 | +0.843 | 49.20% | 20.11% ± 2.08% | 1.43 / 38.3% | 15.3 / 29.1 / 23.3 / 41.7 | 31.1 / 36.5 |
+| `rgt__novis_tokA` | 14 | 2.1054 ± 0.0174 | +0.628 | 49.89% | 22.87% ± 0.48% | 1.50 / 38.8% | 22.2 / 32.5 / 20.6 / 43.4 | 27.2 / 39.1 |
+| `rgt__novis_tokB` | 14 | 2.1522 ± 0.0090 | +0.709 | 51.03% | 22.87% ± 1.72% | 1.48 / 35.3% | 20.8 / 37.6 / 20.6 / 42.3 | 28.9 / 38.3 |
+| `rgt__novis_tokAB` | 22 | 2.1204 ± 0.0490 | +0.684 | 47.59% | 20.94% ± 2.39% | 1.44 / 37.7% | 18.8 / 34.2 / 22.2 / 41.2 | **38.3** / 35.8 |
+| `rgt__vis_none` | 16 | 2.1720 ± 0.0368 | +0.842 | 47.59% | 19.28% ± 1.26% | 1.39 / 35.0% | 16.7 / 23.9 / 21.7 / 40.9 | 27.2 / 35.8 |
+| **`rgt__vis_tokA`** | **24** | 2.0608 ± 0.0563 | **+0.535** | 52.18% | **26.72% ± 0.48%** | **1.63 / 41.3%** | **26.4 / 38.5** / 23.9 / **46.1** | 32.8 / **41.9** |
+| `rgt__vis_tokB` | 24 | 2.0878 ± 0.0158 | +0.562 | 55.17% | 23.42% ± 2.39% | 1.47 / 36.4% | 19.4 / 36.8 / **26.1** / 41.1 | 29.4 / 37.8 |
+| `rgt__vis_tokAB` | 32 | **2.0600 ± 0.0436** | +0.555 | 55.63% | 22.04% ± 1.26% | 1.48 / 38.3% | 16.0 / 35.0 / 25.6 / 42.2 | 32.2 / 37.7 |
+
+- **Key conclusions:** Visual-only `gine__vis_none` (`quotient_16e`) stays #1 (`+4.68 pts` vs. `novis_none`, 3/3 wins; `+5.79 pts` above best `rgt`). Token quotients **consistently helped** `purple:phrase_left_context`, `purple:prefix_of_set`, `purple:anagram_of_set`, `purple:phrase_right_context` (`tokB` + `vis`), `purple:rhyme` (without `vis` or on `rgt`), and NYT `has_multiword_tile`, while **consistently hurting** `purple:letter_add_to_set`, `purple:polysemy`, `purple:initial_swap_to_set` (on `gine__vis`), and NYT `single_word_only` on `gine__vis` (`47.9% → 42.5% / 44.1%`). On `rgt`, `vis + tokA` slashed overfitting (`+0.842 → +0.535`) and gained **`+7.44 pts` (3/3 wins)** on NYT `dev-121`. Design B rediscovered Design A (`|r| = 0.85–0.93`), making `tokAB` redundant.
+- **Full portable parameter spec & per-relation tables:** [token-quotient-factorial/report.md](../token-quotient-factorial/report.md). Raw local artifacts (ignored): `experiments/overnight-20261229/{TOKEN_QUOTIENT_TRACKER.md,TOKEN_QUOTIENT_REPORT.md,run_token_quotient_overnight.py,relation_attribution.py,token_quotient_manifest.json,token_quotient_diagnostics.json,cache/qwen4b_token_embeddings.pt,runs/*/}`.
 
 ---
 
@@ -689,11 +728,27 @@ Full local artifacts: `experiments/overnight-20261227/{TRACKER.md,REPORT.md,TILE
     --batch-size 16 --updates 6000 --eval-every 300 \
     --output-dir weights/arch-eval/gine-qwen4b-wit26-pl-4gonly
 
-  # Deterministic vs. edge-only ML decomposition (DummyNodeFeatures dim=1, --cache-only)
-  nix develop -c uv run python experiments/edge-baselines/subagent1_heuristics/run_heuristics.py
-  nix develop -c uv run python experiments/edge-baselines/subagent2_exact_partition/run_exact_partition.py
-  nix develop -c uv run python experiments/edge-baselines/subagent3_edge_only_ml/run_edge_only_ml.py
+  # Locked winning model: QuotientGridCandidateGINE (`quotient_16e`, fits visual centering strictly on train words)
+  nix develop -c uv run python scripts/eval_synthetic_gine.py \
+    --embedding-model Qwen/Qwen3-Embedding-4B \
+    --embedding-revision 5cf2132abc99cad020ac570b19d031efec650f2b \
+    --cache-only \
+    --model-class QuotientGridCandidateGINE \
+    --loss peel_off_plackett_luce --bipart-weight 0.25 \
+    --train-json data/datasets/full-v1/train/puzzles.json \
+    --val-json data/datasets/pilot-v1/val/puzzles.json \
+    --eval-val-games --eval-nyt-split test \
+    --batch-size 16 --updates 6000 --eval-every 300 --seed 10 \
+    --output-dir weights/arch-eval/quotient-16e-repro-s10
 
-  # Overnight 12-run exploration suite (resumable via per-run done.json + live TRACKER.md)
-  nix develop -c uv run python experiments/overnight-20261227/run_overnight.py
+  # Evaluate a locked QuotientGridCandidateGINE checkpoint (auto-loads sibling visual_centering_vtrain.pt)
+  nix develop -c uv run python scripts/eval_synthetic_gine.py \
+    --eval-checkpoint weights/arch-eval/pruned-quotient-locked/seed_10.pt \
+    --cache-only \
+    --val-json data/datasets/pilot-v1/val/puzzles.json \
+    --eval-val-games --eval-nyt-split test \
+    --output-dir weights/arch-eval/quotient-16e-eval-s10
+
+  # Optional pruned_17e variant: add `--pruned-extra-discrete exact_anagram` to the train command above.
+  # Exploratory multi-arm overnight suites remain local/ignored under experiments/ on the research machine.
   ```
