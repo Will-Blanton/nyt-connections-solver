@@ -13,6 +13,15 @@ from .pronunciation import PronunciationLexicon, PronunciationSimilarity
 from .letter_edits import LetterEditSimilarity
 from .concept_witnesses import SharedWordNetConcept
 from .edit_targets import SharedLetterEditTargets
+from .visual_quotient import (
+    DEFAULT_CLIP_MODEL,
+    KEEP_NON_ORTHO_NAMES,
+    PrunedLexicalSubset,
+    VisualQuotientGridComposer,
+    fit_visual_centering,
+    render_tile_fixed_font_1line,
+    render_tile_tight_crop_1line,
+)
 
 
 def default_edge_providers(embeddings, lexicon, *, include_wordnet=True, min_fragment_length=3):

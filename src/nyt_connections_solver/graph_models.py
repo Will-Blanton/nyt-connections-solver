@@ -974,3 +974,98 @@ class DisjointComplementGINE(nn.Module):
         else:
             head_in = comp_feats
         return base_out + self.complement_head(head_in)
+
+
+class QuotientGridCandidateGINE(nn.Module):
+    """Full-width StandaloneCandidateGINE + 360-param transpose-symmetric 7x7 quotient adapter.
+
+    Accepts edge tensors structured as `[prefix_edge_dim | flattened_7x7_cosine_grid (49)]`.
+    The 360-parameter adapter sees only the word-identity-free 7x7 spatial cosine grid
+    plus fixed `(position, shift)` coordinate channels, enforces exact undirected pair
+    symmetry `0.5 * (phi(G) + phi(G^T))`, and masks self-edges to zero.
+    """
+
+    def __init__(
+        self,
+        *,
+        group_idx: torch.Tensor,
+        prefix_edge_dim: int = 8,
+        out_quotient_dim: int = 8,
+        candidate_edge_channels: tuple[int, ...] = (5,),
+        **base_config,
+    ):
+        super().__init__()
+        self.prefix_edge_dim = int(prefix_edge_dim)
+        self.out_quotient_dim = int(out_quotient_dim)
+        self.edge_dim = self.prefix_edge_dim + self.out_quotient_dim
+        self.candidate_edge_channels = tuple(int(c) for c in candidate_edge_channels)
+
+        idx = torch.arange(7, dtype=torch.float32)
+        rr, cc = torch.meshgrid(idx, idx, indexing="ij")
+        coord_pos = (rr + cc) / 12.0
+        coord_shift = (cc - rr) / 6.0
+        self.register_buffer("coords", torch.stack([coord_pos, coord_shift], dim=0), persistent=False)
+
+        self.q_conv = nn.Conv2d(3, 8, kernel_size=3, padding=1)
+        self.q_linear = nn.Linear(16, self.out_quotient_dim)
+        self.adapter_param_count = sum(p.numel() for p in self.q_conv.parameters()) + sum(
+            p.numel() for p in self.q_linear.parameters()
+        )
+
+        cfg = dict(
+            in_dim=2560,
+            edge_hidden=64,
+            gine_layers=3,
+            readout_width=64,
+            projection_width=256,
+            gine_dropout=0.0,
+            train_text_projection=True,
+            train_input_norm=True,
+            edge_bias_scale=0.0,
+            lin_layers=2,
+            lin_width=512,
+            attn_layers=1,
+            attn_width=256,
+            attn_heads=8,
+            dropout=0.0,
+        )
+        cfg.update(base_config)
+        cfg["edge_dim"] = self.edge_dim
+        cfg["candidate_edge_channels"] = self.candidate_edge_channels
+        self.base = StandaloneCandidateGINE(group_idx=group_idx, **cfg)
+
+    def _phi(self, g_grid: torch.Tensor) -> torch.Tensor:
+        coords = self.coords.to(g_grid.dtype).unsqueeze(0).expand(g_grid.shape[0], -1, -1, -1)
+        inp = torch.cat([g_grid, coords], dim=1)
+        h = torch.nn.functional.gelu(self.q_conv(inp))
+        h_mean = h.mean(dim=(-2, -1))
+        h_max = h.amax(dim=(-2, -1))
+        return self.q_linear(torch.cat([h_mean, h_max], dim=-1))
+
+    def compute_quotient_edges(self, grid49: torch.Tensor) -> torch.Tensor:
+        b, n, _, _ = grid49.shape
+        g = grid49.reshape(b * n * n, 1, 7, 7)
+        gt = g.transpose(-1, -2).contiguous()
+        e_q = torch.sigmoid(0.5 * (self._phi(g) + self._phi(gt))).reshape(b, n, n, self.out_quotient_dim)
+        diag = torch.eye(n, device=grid49.device, dtype=torch.bool)[None, :, :, None]
+        return e_q.masked_fill(diag, 0.0)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        group_idx: torch.Tensor | None = None,
+        edge_features: torch.Tensor | None = None,
+        candidate_edge_features: torch.Tensor | None = None,
+    ):
+        prefix = edge_features[..., : self.prefix_edge_dim]
+        grid49 = edge_features[..., self.prefix_edge_dim :]
+        if grid49.shape[-1] != 49:
+            raise ValueError(f"Expected 49 flattened 7x7 grid channels after prefix_edge_dim={self.prefix_edge_dim}, got {grid49.shape[-1]}")
+        e_q = self.compute_quotient_edges(grid49).to(prefix.dtype)
+        full_edges = torch.cat([prefix, e_q], dim=-1)
+        return self.base(
+            x,
+            group_idx=group_idx,
+            edge_features=full_edges,
+            candidate_edge_features=candidate_edge_features,
+        )

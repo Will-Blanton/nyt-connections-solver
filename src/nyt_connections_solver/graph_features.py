@@ -84,3 +84,60 @@ def build_graph_features(model, model_id, *, cache_dir=None, refresh=False,
         metadata['options'].update(include_edit_targets=True,edit_target_min_length=edit_target_min_length,
                                    edit_target_max_length=edit_target_max_length)
     return nodes, edges, metadata
+
+
+def build_pruned_quotient_features(
+    model,
+    model_id,
+    centering,
+    *,
+    extra_discrete_names=(),
+    tight_cls_map=None,
+    fixed_cls_map=None,
+    cols7_map=None,
+    clip_model_id='openai/clip-vit-base-patch32',
+    allow_lazy_encode=True,
+    device=None,
+    cache_dir=None,
+    refresh=False,
+    revision=None,
+    char_dim=128,
+    min_fragment_length=3,
+):
+    """Build the locked pruned quotient-first feature preset (`quotient_16e` by default)."""
+    from .edge_features import PrunedLexicalSubset, VisualQuotientGridComposer
+
+    nodes, base_edges, base_meta = build_graph_features(
+        model,
+        model_id,
+        cache_dir=cache_dir,
+        refresh=refresh,
+        revision=revision,
+        char_dim=char_dim,
+        use_spelling=False,
+        include_wordnet=True,
+        min_fragment_length=min_fragment_length,
+        include_concept_witnesses=True,
+        include_edit_targets=True,
+    )
+    subset = PrunedLexicalSubset(base_edges, extra_discrete_names=extra_discrete_names)
+    edges = VisualQuotientGridComposer(
+        subset,
+        centering,
+        tight_cls_map=tight_cls_map,
+        fixed_cls_map=fixed_cls_map,
+        cols7_map=cols7_map,
+        clip_model_id=clip_model_id,
+        allow_lazy_encode=allow_lazy_encode,
+        device=device,
+    )
+    metadata = {
+        'version': 1,
+        'preset': 'quotient_16e' if not extra_discrete_names else f"pruned_{16 + len(extra_discrete_names)}e",
+        'options': dict(base_meta['options']),
+        'extra_discrete_names': list(extra_discrete_names),
+        'clip_model_id': clip_model_id,
+        'nodes': nodes.cache_identity,
+        'edges': edges.configuration,
+    }
+    return nodes, edges, metadata

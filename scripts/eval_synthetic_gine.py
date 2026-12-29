@@ -32,7 +32,12 @@ from nyt_connections_solver.feedback_search import FeedbackSearchHarness
 from nyt_connections_solver.edge_features.resources import letters
 from nyt_connections_solver.feature_cache import TensorCache
 from nyt_connections_solver.graph_features import build_graph_features
-from nyt_connections_solver.graph_models import BoardGINE, DisjointComplementGINE, RelationalGraphTransformer
+from nyt_connections_solver.graph_models import (
+    BoardGINE,
+    DisjointComplementGINE,
+    QuotientGridCandidateGINE,
+    RelationalGraphTransformer,
+)
 from nyt_connections_solver.harness import SearchHarness
 from nyt_connections_solver.models import ModernSetTransformer, SetTransformer
 from nyt_connections_solver.node_features import MultiModalNodeFeatures
@@ -54,6 +59,7 @@ EDGE_MODEL_CLASSES = {
     'DisjointComplementGINE',
     'BoardGINE',
     'RelationalGraphTransformer',
+    'QuotientGridCandidateGINE',
 }
 
 
@@ -77,6 +83,9 @@ def build_experiment_model(model_class: str, model_config: dict, group_idx: torc
     if model_class == 'BoardGINE':
         seed_everything(seed)
         return BoardGINE(group_idx=group_idx, **model_config)
+    if model_class == 'QuotientGridCandidateGINE':
+        seed_everything(seed)
+        return QuotientGridCandidateGINE(group_idx=group_idx, **model_config)
     if model_class == 'RelationalGraphTransformer':
         seed_everything(seed)
         return RelationalGraphTransformer(group_idx=group_idx, **model_config)

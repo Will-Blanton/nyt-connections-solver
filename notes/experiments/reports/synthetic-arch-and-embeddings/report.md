@@ -2,7 +2,8 @@
 
 **Date:** 2026-12-26  
 **Branch:** `arch-exploration` (off `synthetic-gine-eval`)  
-**Protocol:** Strict zero-shot boundary — all training runs use **only** `data/datasets/full-v1/train/puzzles.json` (`4,000` raw synthetic puzzles, zero NYT seen), checkpoint selection uses **only** `data/datasets/pilot-v1/val/puzzles.json` (`145` zero-leakage synthetic puzzles, `0` shared `relation_id`s / `base_pool_key`s), and real NYT (`121` puzzles in `config/gine-baseline.json`'s `test` split) is evaluated strictly zero-shot with `beam_width=20`, `score_mode=full_board`, `max_mistakes=4`, `shuffle_seed=0`.
+**Protocol:** Strict zero-shot boundary — all training runs use **only** `data/datasets/full-v1/train/puzzles.json` (`4,000` raw synthetic puzzles, zero NYT seen), checkpoint selection uses **only** `data/datasets/pilot-v1/val/puzzles.json` (`145` zero-leakage synthetic puzzles, `0` shared `relation_id`s / `0` shared `(relation_type, relation_key)` pairs), and real NYT (`121` puzzles in `config/gine-baseline.json`'s `test` split) is evaluated strictly zero-shot with `beam_width=20`, `score_mode=full_board`, `max_mistakes=4`, `shuffle_seed=0`.
+**Sealed Holdout & Contamination Rule (2026-12-28):** Because the `121`-puzzle `split_dates["test"]` slice has been inspected across development iterations, it is treated strictly as a zero-shot **dev probe** and will be **excluded** from the final benchmark score. The untouched **`1,089` non-`test` NYT puzzles** (`split_dates["train"] + split_dates["val"]`, `0` training or evaluation exposure across all synthetic runs) are **sealed** for one-shot final evaluation only. Do **not** run `--eval-nyt-split all` or `both` during development.
 
 ## Executive Summary
 
@@ -27,6 +28,24 @@
    - Replacing `probability_mass_with_floor` with confidence-ordered sequential peel-off (`1820 → 495 → 70`) + exact final 8-word bipartition sum loss (`bipart_weight=0.25`) lowered `DisjointComplementGINE`'s dominant-group share (`83.0% → 80.7%` `comb`, `82.6% → 78.9%` `full`), pushed **Synthetic `val` to a new high of `57.2%` (`83/145`, `2.772g`, `66.2%` 1st-guess)**, and pushed **zero-shot NYT `test` 1st-guess to `52.9%` (`64/121` — over half of real NYT boards solved on turn 1, `+17.4 pts` over the NYT-trained `0.6B` baseline)**.
    - On `disjoint-comb`, Plackett–Luce lifted NYT `test` **`+5.8 pts` (`24.0% → 29.8%`, `full_board`)** and **`+2.5 pts` (`28.1% → 30.6%`, `current_board`, `55.0%` `1st_ok → solve`)**; on `StandaloneCandidateGINE`, `wit26-local-pl` tied **`33.9%` (`41/121`)** while setting the highest `1st_ok → solve` conversion (**`55.9%`**) and lifting Synthetic `val` (`53.1% → 53.8%`, `2.600g → 2.703g`).
    - Full-board-only (`16w`, no `8`/`12w` sub-states) peel-off on `StandaloneCandidateGINE` pushed Synthetic `val` even higher (**`57.2%`, `83/145`, `hard 38.2%`, `very_hard 40.0%`, `Purple 58.6%`** without bipartition), **but** dropped zero-shot NYT `test` (`33.9% → 30.6%` with `bp=0.25`, `28.1%` with `bp=0.0`), showing that both **mixed `2g/3g/4g` sub-states** and the **`bipart=0.25` 8-word split term** aid NYT transfer.
+7. **Deterministic vs. edge-only ML vs. full node+edge GINE decomposition (`DummyNodeFeatures(dim=1)`, zero `2560-d` node vectors):**
+   - **0-parameter deterministic rules plateau at `18.2%` (`22/121`) on NYT `test`** (`det_board_zmax_26e_add`, `1.223g`, `31.4%` 1st-guess), while exact global optimization over all `2,627,625` 4-partitions (`exact_maximin_26e`, `exact_marginal_consensus_26e`) tops out at `9.1%` (`11/121`) due to uncalibrated cross-channel scales.
+   - **Synthetic-calibrated edge-only scorers (zero `2560-d` node embeddings) account for `+9.9 pts` (`18.2% → 28.1%`, `34/121`):** a `79`-parameter linear layer (`edge_linear_26e`) already reaches `21.5%` (`26/121`), adding `4 vs (N−4)` pairwise edge-cut margins (`edge_linear_cut_26e`, `131` params) lifts NYT to `24.8%` (`30/121`), and a `10.5k`-parameter edge-only MLP with cut margins (`edge_mlp_cut_26e`) reaches **`28.1%` (`34/121`, `1.694g`, `47.9%` 1st-guess)** on NYT `test` and **`52.4%` (`76/145`, `2.703g`, `62.1%` 1st-guess)** on Synthetic `val`.
+   - **The `2560-d` `Qwen3-Embedding-4B` node-subspace projection + 3-layer GINE earns a clean `+5.8 pts` (`+7` puzzles, `28.1% → 33.9%`, `+0.182` mean groups)** over the best edge-only MLP, confirming that **both** synthetic edge calibration/cut geometry and learned `2560-d` node representations are load-bearing.
+8. **Overnight 12-run exploration across cuts, difficulty, curriculum, horizon, CLIP vision, and co-clustering (`1h 06m`, `0` failures):**
+   - **`09_vis_rendered_tiles` (`openai/clip-vit-base-patch32` rendered `224×224` NYT tile images)** set a new all-time-high Synthetic `val` (**`59.3%`, `86/145`, `2.862g`**) and `51.2%` (`62/121`) NYT 1st-guess (`30.6%`, `37/121` solves).
+   - **Metric-free cut GINEs (`01_cut_boundary_gine`, `02_cut_twin_gine`)** lowered synthetic `val_loss` (`2.5034 → 2.2180 / 2.2540`) with `full_board` beating `current_board` (`+2.5 pts` NYT on both; `31.4%` / `30.6%` NYT).
+   - **Matched `N=1,600` sample difficulty & curricula:** `05_diff_mixed_1600` (**`33.1%`, `40/121`**) beat both `easy_1600` (`29.8%`) and `hard_1600` (`28.9%`), as well as both curricula (`06_curr_puzzle_ramp` `28.1%`, `07_curr_hard_splits` `28.9%`).
+   - **Horizon & clustering:** `08_horizon_18k_plateau` continued improving synthetic `val_loss` to **`2.4523 @ u=12,600`** (Syn `val` `56.6%`, NYT `31.4%`), while standalone seed-free `11a_cluster_affinity_gine` collapsed on NYT (**`14.0%`**, `17/121`) vs. `30.6%` for auxiliary `11b_gine_aux_cocluster`.
+9. **Debiased rendered tiles & `no-ortho-6e` node-level visual ablation (`12` runs, `48m`, `seeds 10..12`):**
+   - Single-line borderless renderers (`fixed_font_1line`, `tight_crop_1line`) reduced `r(same_n_lines)` (`+0.246 → +0.203`) while keeping CLIP OCR intact (`92.5% / 91.9%` Top-1) and decisively beating `Qwen-4B` on `last_letter@1` (`93.4% vs. 72.9%`), `r(suffix)` (`+0.218 vs. +0.147`), and `r(LCS)` (`+0.232 vs. +0.138`); `4-way` tier accuracy stayed flat (`39.8%` vs. `clip_text` `42.6%`, `qwen_4b` `43.9%`), indicating tier skew is primarily lexical rather than wrapping-driven.
+   - Dropping all `20` deterministic orthographic edges (`witnesses-26e → no-ortho-6e`) hurt Syn `val` (`56.09% → 48.28%`), Purple `ortho_strict` (`49.75% → 40.30%`), Purple `rhyme` (`77.78% → 51.11%`), and NYT `dev-121` (`30.03% → 27.82%`), and node-level `SplitStreamVisualNodeGINE` (`598.5k` params, zero visual edges, `vis_norm_share = 11.5–12.6%`) did **not** recover orthographic Purple (`35.32–37.31%`), though all visual arms improved NYT Yellow (`62.5–63.6%` vs. `60.1–60.3%`).
+   - **Pairwise ViT spatial patch channels (`no-ortho-6e` ladder, `12` runs, `51m`, `seeds 10..12`):** Adding `7` frozen parameter-free image-patch pairwise channels (`tight1l_cls`, `fixed1l_cls`, `left`/`mid`/`right`/`bag`/`crossmax`, `712,964p`, **zero deterministic orthographic edges**) jumped **`+3.31 pts` over `qwen_only` on NYT `dev-121` (`31.13% ± 1.26%`, `39/36/38`, `1.79g`, Purple `34.4%`) — beating `base_26e` (`30.03% ± 0.95%`, `1.76g`, Purple `32.5%`)** — and recovered **`+17.8 pts` of Purple `rhyme` (`51.1% → 68.9%`)**. In contrast, learned `512-d → 16-ch` pairwise MLPs (`pair_learned16_tight1l`, `pair_hybrid23_tiles`) recovered synthetic `purple_ortho_strict` (`44.8–46.3%`) yet overfit early (`u=900–1500`) and collapsed on NYT (`22.6–22.9%`).
+10. **Quotient-first `360`-param `7×7` adapter & generator–feature circularity audit (`18` runs, `seeds 10..12`):**
+    - **`stage2_noortho_quotient8` (`16e`, `713,900p`, `360`-param transpose-symmetric conv adapter on `V_train`-centered `7×7` ViT cosine grid, ZERO orthographic edges)** achieved the **new highest 3-seed NYT `dev-121` mean (`32.51% ± 2.66%`, `43/37/38`, `1.85g`, Y/G/B/P = `63.6/47.7/38.8/35.3`)**, beating `base_26e` (`30.03%`) on all four colors, lowering `val_loss` to `2.4383`, raising Purple `ortho_strict` (`53.23%`) and `rhyme` (`80.00% ± 0.00%`), and eliminating overfitting (`final_gap = -0.053` vs. `+2.509` for `88k`-param `pair_learned16`).
+    - **`stage3a_corpfree14_only` (zero WordNet-gated ortho, zero visual)** matched `base_26e` on NYT `dev-121` (`30.30%`, `1.79g` vs. `30.03%`, `1.76g`) while dropping `-4.60 pts` on Syn `val` (`56.09% → 51.49%`), confirming WordNet generator–feature circularity; **`stage3d_base26_spatial10` (`36e`, `0` adapter params)** hit `59.31% ± 0.00%` Syn `val` (`86/145` on all 3 seeds) and **`32.23% ± 1.43%` (`1.83g`)** on NYT `dev-121`.
+11. **5-seed (`10..14`) confirmation & lock-in — `quotient_16e` (`QuotientGridCandidateGINE`, `713,900p`, `360`-param adapter, ZERO orthographic edges):**
+    - **Gate PASS & locked:** `quotient_16e` beat `base_26e` on **`val_loss` (`2.4435 vs. 2.4961`, `-0.0526`, 5/5 seeds)**, **Purple `ortho_strict` (`51.64% vs. 48.66%`)**, **NYT `dev-121` solve (`32.40% ± 1.97% vs. 30.41% ± 1.69%`, `+1.98%`, `3 W / 2 T / 0 L`)**, and **NYT mean groups (`1.858 vs. 1.775`, `+0.083g`)**. `pruned_17e` (`+exact_anagram`) also passed (`vl = 2.4310`, `NYT = 31.24%`, `1.838g`) and stays opt-in; `pruned_19e` (`+palindromes/double_pairs`) failed NYT (`29.59% ± 4.87%`). Locked in `src/nyt_connections_solver/{edge_features/visual_quotient.py,graph_models.py,graph_features.py}`, `scripts/eval_synthetic_gine.py`, `tests/test_visual_quotient_gine.py`, and `weights/arch-eval/pruned-quotient-locked/` (`5/5` `strict=True` verified; `1,089` NYT holdout still sealed).
 
 ---
 
@@ -324,14 +343,186 @@ Added `--full-board-only` (`sizes=(4,)` in `make_state_loaders`) to test whether
 
 ---
 
+## 7. Deterministic vs. Edge-Only ML vs. Node+Edge GINE Decomposition
+
+To separate how much performance comes from **(a)** the engineered `26e`/`52e` edges + exact feedback search, **(b)** synthetic calibration of heterogeneous channel weights and `4 vs (N−4)` cut geometry, and **(c)** the learned `2560-d` `Qwen3-Embedding-4B` node-subspace projection + 3-layer GINE, we evaluated 16 edge-only baselines across three tiers in parallel.
+
+### Protocol & Invariants
+- **Zero `2560-d` node vectors by construction:** Every baseline uses `DummyNodeFeatures(dim=1)` returning all zeros (`(len(words), 1)`) and `CacheOnlyEncoder(2560)` over `Qwen/Qwen3-Embedding-4B` (`revision=5cf2132abc99cad020ac570b19d031efec650f2b`, cache `data/feature_cache/graph/features.sqlite3`). Across all three suites there were **`0` cache misses**.
+- **Strict zero-NYT-leakage evaluation:** `145` zero-leakage `pilot-v1/val` synthetic puzzles and `121` zero-shot NYT `test` puzzles (`max_mistakes=4`, `shuffle_seed=0`, `beam_width=20`, `score_mode=full_board` for Tiers 1 & 3). No weights, thresholds, or formulas were tuned on NYT.
+- **Exact global partition verification (Tier 1b):** The vectorized `(2,627,625, 4)` `int16` unordered 4-partition table (`20.0 MiB`) passed a `65`-state self-test matching `FeedbackConstraints.condition_candidates` **100% identically** (edge cases from `0` solved + `ONE_AWAY` through `3` solved + `1` remaining partition, plus `10` multi-turn simulated games).
+- **Edge-only ML training (Tier 2):** Trained strictly on `4,000` `full-v1/train` puzzles (`seed=10`, `updates=6000`, `batch_size=32`, `eval_every=300`, mixed `2g/3g/4g` schedule, `peel_off_plackett_luce` with `floor_weight=0.1, floor_beta=0.1, bipart_weight=0.25`), checkpoint selected strictly by lowest synthetic `pilot-v1/val` loss (`best_update=6000` for all 5 models; still improving, no overfitting). External cut features (`ext_mean`, `cut_diff = int_mean - ext_mean`) are zeroed on the `11` four-word override channels (`15..25`) so 2-word external edges are never mixed with 4-word candidate witnesses.
+
+### Complete 17-Row Unified Comparison (`pilot-v1/val` `145` & Zero-Shot NYT `test` `121`)
+
+| Family | Method | Params | `val_loss` (`pl`) | Syn `val` (`145`) | Syn Groups | Syn 1st | NYT `test` (`121`) | NYT Groups | NYT 1st | NYT Y / G / B / P | `W / L` vs `wit26-pl` | `1-away` |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---:|
+| **0-param Exact Partition** | `exact_maximin_52e` | 0 | — | 2.1% (`3`) | 0.297 | 4.8% | 3.3% (`4`) | 0.314 | 4.1% | 7.4 / 6.6 / 5.8 / 11.6 | `+1 / -38` | 100 |
+| **0-param Exact Partition** | `exact_modularity_26e` | 0 | — | 9.0% (`13`) | 0.890 | 35.9% | 7.4% (`9`) | 0.752 | 28.1% | 33.1 / 23.1 / 11.6 / 7.4 | `+3 / -35` | 159 |
+| **0-param Exact Partition** | `exact_maximin_26e` | 0 | — | 10.3% (`15`) | 0.703 | 20.0% | 9.1% (`11`) | 0.702 | 22.3% | 24.8 / 16.5 / 13.2 / 15.7 | `+2 / -32` | 149 |
+| **0-param Exact Partition** | `exact_marginal_consensus_26e` | 0 | — | 10.3% (`15`) | 0.786 | 21.4% | 9.1% (`11`) | 0.752 | 26.4% | 24.8 / 21.5 / 14.0 / 14.9 | `+2 / -32` | 157 |
+| **0-param Heuristic** | `det_board_zmax_52e_maxfam` | 0 | — | 17.9% (`26`) | 1.269 | 26.9% | 9.9% (`12`) | 0.777 | 19.0% | 25.6 / 19.8 / 15.7 / 16.5 | `+0 / -29` | 154 |
+| **0-param Heuristic** | `det_sem_clique` | 0 | — | 28.3% (`41`) | 1.648 | 33.8% | 11.6% (`14`) | 0.959 | 27.3% | 38.0 / 28.1 / 18.2 / 11.6 | `+2 / -29` | 177 |
+| **0-param Heuristic** | `det_board_zmax_26e_maxfam` | 0 | — | 17.9% (`26`) | 1.262 | 28.3% | 11.6% (`14`) | 0.934 | 21.5% | 31.4 / 24.0 / 19.0 / 19.0 | `+3 / -30` | 149 |
+| **0-param Heuristic** | `det_board_zmax_52e_add` | 0 | — | 31.0% (`45`) | 1.683 | 26.9% | 12.4% (`15`) | 0.975 | 27.3% | 33.9 / 26.4 / 20.7 / 16.5 | `+1 / -27` | 183 |
+| **0-param Heuristic** | `det_sem_margin` | 0 | — | 28.3% (`41`) | 1.690 | 37.9% | 13.2% (`16`) | 1.041 | 26.4% | 39.7 / 30.6 / 20.7 / 13.2 | `+2 / -27` | 192 |
+| **0-param Heuristic** | `det_max_witness_26e` | 0 | — | 29.0% (`42`) | 1.669 | 33.1% | 14.9% (`18`) | 1.107 | 29.8% | 40.5 / 29.8 / 20.7 / 19.8 | `+1 / -24` | 181 |
+| **0-param Heuristic** | `det_board_zmax_26e_add` | 0 | — | 35.9% (`52`) | 1.924 | 38.6% | 18.2% (`22`) | 1.223 | 31.4% | 43.0 / 33.9 / 24.0 / 21.5 | `+3 / -22` | 180 |
+| **Edge-only ML (no `x`)** | `edge_linear_26e` | 79 | 3.3226 | 36.6% (`53`) | 2.034 | 46.9% | 21.5% (`26`) | 1.471 | 41.3% | 55.4 / 39.7 / 27.3 / 24.8 | `+3 / -18` | 197 |
+| **Edge-only ML (no `x`)** | `edge_linear_cut_26e` | 131 | 2.9866 | 44.8% (`65`) | 2.379 | 51.7% | 24.8% (`30`) | 1.554 | 40.5% | 55.4 / 41.3 / 32.2 / 26.4 | `+5 / -16` | 205 |
+| **Edge-only ML (no `x`)** | `edge_mlp_52e` | 12,161 | 2.7107 | 47.6% (`69`) | 2.421 | 58.6% | 25.6% (`31`) | 1.603 | 41.3% | 55.4 / 43.8 / 33.1 / 28.1 | `+4 / -14` | 196 |
+| **Edge-only ML (no `x`)** | `edge_mlp_26e` | 7,169 | 2.8131 | 50.3% (`73`) | 2.483 | 48.3% | 28.1% (`34`) | 1.669 | 46.3% | 57.9 / 43.8 / 35.5 / 29.8 | `+5 / -12` | 216 |
+| **Edge-only ML (no `x`)** | `edge_mlp_cut_26e` | 10,497 | **2.2727** | 52.4% (`76`) | **2.703** | **62.1%** | 28.1% (`34`) | 1.694 | 47.9% | 56.2 / **47.1** / 33.9 / 32.2 | `+4 / -11` | 217 |
+| **Full GINE (`2560-d` `x`)** | **`gine-qwen4b-wit26-pl`** | 715,460 | 2.5034 | **53.8% (`78`)** | **2.703** | 59.3% | **33.9% (`41`)** | **1.876** | **48.8%** | **62.8 / 47.1 / 41.3 / 36.4** | — | 212 |
+
+*(Note: `edge_mlp_cut_26e` reached `val_loss=2.2727` (`2g=1.479 / 3g=2.288 / 4g=3.051`, `train=2.3716`), beating `gine-qwen4b-wit26-pl`'s `2.5034` on the `peel_off_plackett_luce` synthetic objective despite having `68×` fewer parameters and zero `2560-d` node vectors.)*
+
+### Interpretable Learned Linear Weights (`edge_linear_26e` vs. `edge_linear_cut_26e`)
+
+| Rank | `edge_linear_26e` (`bias=+2.7366`, `train=3.3373`) | Weight | `edge_linear_cut_26e` (`bias=+3.0565`, `train=3.0122`) | Weight |
+|---:|---|---:|---|---:|
+| 1 | `mean:semantic_cosine` | `+14.322` | `ext_mean:semantic_cosine` | `-14.015` |
+| 2 | `weakest:semantic_cosine` | `+14.107` | `cut_diff:semantic_cosine` | `+13.773` |
+| 3 | `min:semantic_cosine` | `+14.019` | `mean:semantic_cosine` | `+13.313` |
+| 4 | `mean:sense_jaccard` | `+10.825` | `weakest:semantic_cosine` | `+13.165` |
+| 5 | `mean:rare_concept_jaccard` | `+10.663` | `min:semantic_cosine` | `+13.046` |
+| 6 | `weakest:sense_jaccard` | `+8.633` | `ext_mean:rare_concept_jaccard` | `-10.999` |
+| 7 | `weakest:rare_concept_jaccard` | `+7.376` | `ext_mean:sense_jaccard` | `-9.899` |
+| 8 | `mean:common_suffix` | `+6.406` | `cut_diff:rare_concept_jaccard` | `+8.356` |
+| 9 | `min:rare_concept_jaccard` | `+5.008` | `ext_mean:shared_following_word` | `-7.766` |
+| 10 | `mean:shared_preceding_word` | `+4.515` | `ext_mean:common_suffix` | `-7.399` |
+
+### Writeup-Ready Attribution Takeaways
+1. **Why 0-parameter deterministic rules and exact 2.63M-partitioning stall at `9.1%–18.2%`:** Uncalibrated relation families are not commensurable (`semantic_cosine` vs. IC-weighted witnesses vs. `character_multiset_overlap` in the `Anagrams` provider). Board-level `z`-standardization (`maxfam`) explodes on sparse single-hit families (`1` nonzero quartet out of `1,820` yields `z ≈ sqrt(1819) ≈ 42.65`), and adding raw `52e` phonetic/edit mins degraded every baseline (`18.2% → 12.4%`, `9.1% → 3.3%`, `28.1% → 25.6%`) without learned gating.
+2. **What synthetic edge calibration + `4 vs (N−4)` cut geometry buys (`18.2% → 28.1%`, `+9.9 pts` NYT; `35.9% → 52.4%`, `+16.5 pts` Syn `val`):** Learning how to place heterogeneous semantic, taxonomic, phrase/affix, and edit-witness cliques onto one log-probability scale immediately lifts NYT (`79`-param linear `21.5%`). Penalizing external leakage across the `4 vs (N−4)` boundary (`ext_mean` negative, `cut_diff` positive) delivers massive calibration gains at both linear (`val_loss 3.3226 → 2.9866`, NYT `21.5% → 24.8%`) and MLP (`val_loss 2.8131 → 2.2727`, Syn `val` 1st-guess `48.3% → 62.1%`) scales.
+3. **What the `2560-d` `Qwen3-Embedding-4B` node projection + 3-layer GINE buys (`28.1% → 33.9%`, `+5.8 pts` NYT):** Even after optimal synthetic edge calibration + cut margins, adding the learned `2560 → 256` node projection and additive GINE message passing gains `+7` NYT puzzles (`+0.182` mean groups), lifted broadly across **`Yellow (+6.6)`**, **`Blue (+7.4)`**, and **`Purple (+4.2)`** — separating parallel category/slot membership from topical association and scoring open-world NYT groups where symbolic edges are `0.0`.
+4. **The missing quadrant in our $2 \times 2$ design table (`¬A, +B`):**
+
+| `s0` Combinatorial Orphan/Swap3 Head (`A`) | No Edge-Cut (`¬B`) | With `4 vs (N−4)` Edge-Cut (`+B`) |
+|---|---|---|
+| **No `s0` complement head (`¬A`)** | `wit26-local-pl`: **`33.9%`** NYT, `48.8%` 1st, `55.9%` conv | **Untested (`StandaloneCandidateGINE` + clean pairwise cut)** |
+| **With `s0` complement head (`+A`)** | `disj-comb-pl`: `29.8%` / `30.6%` NYT, `49.6%` 1st | `disj-full-pl`: `25.6%` / `28.9%` NYT, **`52.9%` 1st**, **`57.2%` Syn `val`** |
+
+Adding clean pairwise `4 vs (N−4)` edge-cut margins (`0..14` only, excluding 4-word override channels `15..25` from `ext_mean`/`ext_max`) directly to `StandaloneCandidateGINE` tests the missing `(¬A, +B)` cell without `DisjointComplementGINE`'s multi-turn orphan-panic distortion.
+
+---
+
+## 8. Overnight 12-Run Exploration (Candidate Cuts, Difficulty/Curriculum, Horizon, CLIP Visual Modalities & Co-Clustering)
+
+**Date:** 2026-12-27 (`1h 05m 59s` sequential on RTX 3070; `0` failures, `0` cache misses).
+All 12 runs trained strictly on `data/datasets/full-v1/train/puzzles.json` (`4,000` raw synthetic puzzles, or matched `N=1,600` subsets in `03`–`05`), selected checkpoints strictly on `pilot-v1/val` (`145`), and evaluated once zero-shot on NYT `test` (`121`, `beam_width=20, max_mistakes=4, seed=0`). Visual features (`09`, `10`) used `openai/clip-vit-base-patch32` (`dim=512`, `21,453` cached words; `52s` prep).
+
+| Run ID | Mode | Params | Best Upd | `val_loss` | Syn `val` (`145`) | Syn Grp / 1st | NYT `test` (`121`) | NYT Grp / 1st | `conv` | NYT Y / G / B / P | `W / L` vs ref |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|
+| **`ref:wit26-local-pl`** | `full_board` | 715,460 | 5700 | 2.5034 | 53.8% (`78`) | 2.703 / 59.3% | **33.9% (`41`)** | **1.876** / 48.8% | 55.9% | 62.8 / **47.1** / **41.3** / 36.4 | — |
+| `01_cut_boundary_gine` | `full_board` | 743,108 | 5700 | **2.2180** | 51.0% (`74`) | 2.669 / **63.4%** | 31.4% (`38`) | 1.744 / 40.5% | 51.0% | 57.0 / 44.6 / 37.2 / 35.5 | `+6 / -9` |
+| `01_cut_boundary_gine` | `current_board` | 743,108 | 5700 | **2.2180** | 50.3% (`73`) | 2.690 / **63.4%** | 28.9% (`35`) | 1.702 / 40.5% | 46.9% | 56.2 / 44.6 / 36.4 / 33.1 | `+3 / -9` |
+| `02_cut_twin_gine` | `full_board` | 823,751 | 4500 | 2.2540 | 54.5% (`79`) | 2.759 / 58.6% | 30.6% (`37`) | 1.843 / 46.3% | 46.4% | 62.0 / 46.3 / **41.3** / 34.7 | `+5 / -9` |
+| `02_cut_twin_gine` | `current_board` | 823,751 | 4500 | 2.2540 | 53.1% (`77`) | 2.710 / 58.6% | 28.1% (`34`) | 1.785 / 46.3% | 41.1% | 61.2 / **47.1** / 38.0 / 32.2 | `+6 / -13` |
+| `03_diff_easy_1600` | `full_board` | 715,460 | 5100 | 2.5087 | 49.0% (`71`) | 2.531 / 51.0% | 29.8% (`36`) | 1.711 / 48.8% | 50.8% | 61.2 / 42.1 / 36.4 / 31.4 | `+4 / -9` |
+| `04_diff_hard_1600` | `full_board` | 715,460 | 1800 | 2.6211 | 53.8% (`78`) | 2.634 / 61.4% | 28.9% (`35`) | 1.736 / 42.1% | 47.1% | 61.2 / 43.0 / 37.2 / 32.2 | `+4 / -10` |
+| `05_diff_mixed_1600` | `full_board` | 715,460 | 1800 | 2.6094 | 53.8% (`78`) | 2.703 / 56.6% | **33.1% (`40`)** | **1.876** / 47.9% | **56.9%** | **63.6** / 46.3 / 40.5 / **37.2** | `+4 / -5` |
+| `06_curr_puzzle_ramp` | `full_board` | 715,460 | 5700 | 2.5375 | 49.7% (`72`) | 2.572 / 60.0% | 28.1% (`34`) | 1.736 / 44.6% | 51.9% | 62.8 / 45.5 / 34.7 / 30.6 | `+3 / -10` |
+| `07_curr_hard_splits` | `full_board` | 715,460 | 5700 | 2.4883 | 55.2% (`80`) | 2.766 / 55.2% | 28.9% (`35`) | 1.727 / 41.3% | 50.0% | 62.0 / 44.6 / 35.5 / 30.6 | `+2 / -8` |
+| `08_horizon_18k_plateau` | `full_board` | 715,460 | 12600 | 2.4523 | 56.6% (`82`) | 2.745 / 58.6% | 31.4% (`38`) | 1.802 / 47.1% | 52.6% | 60.3 / 46.3 / 39.7 / 33.9 | `+2 / -5` |
+| `09_vis_rendered_tiles` | `full_board` | 848,324 | 4500 | 2.5072 | **59.3% (`86`)** | **2.862** / 57.9% | 30.6% (`37`) | 1.736 / **51.2%** | 50.0% | 59.5 / 44.6 / 38.0 / 31.4 | `+3 / -7` |
+| `10_vis_aligned_text` | `full_board` | 848,324 | 3600 | 2.4984 | 55.9% (`81`) | 2.766 / 60.0% | 30.6% (`37`) | 1.785 / 44.6% | 51.9% | 61.2 / 46.3 / 38.8 / 32.2 | `+5 / -9` |
+| `11a_cluster_affinity_gine` | `full_board` | 781,718 | 1200 | 2.3467 | 44.8% (`65`) | 2.428 / 61.4% | 14.0% (`17`) | 1.182 / 41.3% | 30.0% | 50.4 / 31.4 / 21.5 / 14.9 | `+3 / -27` |
+| `11a_cluster_affinity_gine` | `current_board` | 781,718 | 1200 | 2.3467 | 44.8% (`65`) | 2.414 / 61.4% | 14.9% (`18`) | 1.215 / 41.3% | 32.0% | 52.1 / 31.4 / 22.3 / 15.7 | `+3 / -26` |
+| `11b_gine_aux_cocluster` | `full_board` | 749,317 | 4200 | 2.4793 | 55.2% (`80`) | 2.717 / 57.9% | 30.6% (`37`) | 1.793 / 42.1% | 51.0% | 59.5 / 45.5 / 39.7 / 34.7 | `+1 / -5` |
+
+### Key Takeaways from Overnight Suite
+1. **Metric-free cut GINEs (`01`, `02`) strongly improve synthetic calibration (`val_loss 2.503 → 2.218 / 2.254`), with `full_board` beating `current_board` (`+2.5 pts` NYT on both)** — opposite to `DisjointComplementGINE`, confirming learned cut messages stay softer than `s0` `orphan_min` scores.
+2. **Balanced `mixed_1600` (`33.1%`, `40/121`) clearly outperforms both pure `easy_1600` (`29.8%`) and pure `hard_1600` (`28.9%`)** at matched sample count; `hard_1600` peaks early (`u=1800`) and overfits sharply (`final_tr=2.06`, `val=3.32`), and both curricula (`06`, `07`) trailed uniform sampling on NYT (`28.1%`, `28.9%`).
+3. **Training past `6,000` with `ReduceLROnPlateau` (`08`) keeps lowering synthetic `val_loss` (`2.534 → 2.452 @ u=12,600`, Syn `val` `56.6%`)**, but NYT `test` stayed at `31.4%` (`38/121`).
+4. **CLIP rendered word-tile images (`09`) hit an all-time-high Syn `val` (`59.3%`, `86/145`, `2.862g`) and `51.2%` NYT 1st-guess (`62/121`)**, while `10_vis_aligned_text` hit `55.9%` Syn `val` and `30.6%` (`37/121`) NYT — strong enough to warrant a full `1,210`-puzzle NYT eval and multi-seed check on `09`.
+5. **Seed-free standalone `11a_cluster_affinity_gine` collapsed on NYT (`14.0%`, `17/121`)**, confirming global `N×N` relational message passing still overfits synthetic board distributions; auxiliary co-clustering (`11b`) stayed competitive (`30.6%`, `37/121`, `W/L=+1/-5`).
+6. **`n=121` NYT `dev` probe (`SE = ±4.2 pts`) is noisy:** Do **not** touch the sealed `1,089`-puzzle NYT holdout during development; use multi-seed matched runs on `pilot-v1/val` + `dev-121` to verify single-seed spikes before final one-shot evaluation.
+
+### Rendered-Tile (`09_vis_rendered_tiles`) Leakage Audit & 5-Seed Verification (2026-12-28)
+- **Leakage & holdout integrity — ALL PASSED:** `0` shared boards/groups/`relation_id`s/`(relation_type, relation_key)` pairs between `full-v1/train` and `pilot-v1/val` (`18` raw `relation_key` strings overlap only under disjoint `relation_type`s); `0` shared boards/groups vs. NYT `dev-121`; `visual_embeddings.pt` (`21,453` words) matches `V_train ∪ V_val ∪ V_nyt121` exactly (**`0` sealed `1,089`-holdout-only words encoded**); CLIP ViT batch independence passed (`min_cos_b1 = 0.99983`, `min_cos_rev = 0.999994`).
+- **Mechanism audit (`09_vis_rendered_tiles/model.pt`, `seed=10`):** CLIP's ViT genuinely reads rendered tiles (**`92.0%` Top-1 / `98.4%` Top-5** `img[w] → txt[w]` retrieval among 1,000 random words); `clip_tile_image_cosine` correlates strongest with `Qwen-4B` `semantic_cosine` (`r = +0.418`), `same_n_lines` (`+0.246`), `longest_common_substring` (`+0.223`), `same_multiword` (`+0.216`), and `abs_len_diff` (`-0.215`), ranking **`#3 / 27`** edge channels in layer 2 (`norm = 1.728`). Zeroing the `512-d` visual node residual at inference dropped Syn `val` (`59.3% → 52.4%`) while **raising NYT `dev-121` (`30.6% → 33.1%`, `40/121`)**, consistent with synthetic tier-layout skew (`syn_train` yellow/green `36.1 pt` vs. blue/purple `39.3–39.5 pt`; NYT `dev-121` flat at `40.3–40.9 pt`).
+- **Matched 5-seed + shuffled-null results (`train_custom`, seeds `10..14`):**
+
+| Arm | `n` | `val_loss` | Syn `val` (`145`) | Syn Groups | Syn 1st | NYT `dev-121` | NYT Groups | NYT 1st |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`base_26e`** | 5 | **2.496 ± 0.013** | **55.72% ± 0.76%** | **2.77 ± 0.02** | **58.07% ± 1.97%** | **30.41% ± 1.69%** | **1.78 ± 0.05** | 46.28% ± 1.43% |
+| **`vis_tiles`** | 5 | 2.512 ± 0.010 | 54.48% ± 2.80% | 2.73 ± 0.09 | 56.97% ± 1.34% | 29.75% ± 0.58% | 1.76 ± 0.02 | **48.10% ± 2.57%** |
+| **`vis_null` (shuffled)** | 3 | 2.530 ± 0.019 | 53.56% ± 0.40% | 2.67 ± 0.02 | 54.71% ± 2.42% | 29.48% ± 1.72% | 1.75 ± 0.05 | 46.28% ± 2.48% |
+
+  Paired `vis_tiles - base_26e` across seeds `10..14`: `val_loss +0.016 ± 0.008` (worse 5/5), Syn `val` `-1.24% ± 2.82%` (lower 4/5 — **`59.3%` was a seed-10 outlier**), NYT `dev-121` `-0.66% ± 1.79%`, NYT 1st-guess `+1.82% ± 2.37%` (non-negative 5/5 vs. `vis_null` matching `base_26e` at `46.28%`). Also note single-seed `ref:wit26-local-pl` (`33.9%`) sat above `base_26e`'s 5-seed range (`28.9%–33.1%`), reinforcing that future decisions should use multi-seed means.
+
+### Debiased Rendered Tiles & No-Orthographic-Edge (`no-ortho-6e`) Study (2026-12-28)
+- **Shortcut vs. OCR probes (`21,453` exact words, `0` sealed holdout words, `openai/clip-vit-base-patch32`):** Borderless single-line renderers kept CLIP OCR intact (`fixed_font_1line`: **`92.5% / 98.4%`**; `tight_crop_1line`: **`91.9% / 98.3%`** vs. `raw_tile` `91.9% / 98.2%`) and cut `r(same_n_lines)` from `+0.246 → +0.211 / +0.203` (matching `qwen_4b` `+0.203`). Critically, `4-way` tier probe accuracy stayed flat (`39.8%` vs. `raw_tile` `39.9%`) and **below** `clip_text` (`42.6%`) and `qwen_4b` (`43.9%`), showing tier skew is mostly lexical (longer/multiword yellow & green phrases) rather than wrapping alone. On disjoint-vocab orthographic probes, `tight_crop_1line` decisively outperformed `qwen_4b` on `last_letter@1` (**`93.4%` vs. `72.9%`**), `r(suffix)` (`+0.218` vs. `+0.147`), and `r(LCS)` (`+0.232` vs. `+0.138`).
+- **Matched 3-seed `no-ortho-6e` results (`seeds 10, 11, 12`, dropping all `20` orthographic/affix/anagram/edit edges; zero visual edges):**
+
+| Arm (`n=3`) | Params | `val_loss` | Syn `val` (`145`) | Purple Ortho (`67`) | Purple Rhyme (`15`) | Purple Lex (`63`) | NYT `dev-121` | NYT Grp / 1st | NYT Y / G / B / P |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **`base_26e`** | 715,460 | **2.4974 ± 0.0138** | **56.09% ± 0.40%** | **49.75% ± 2.28%** | **77.78% ± 3.85%** | 59.26% ± 0.92% | **30.03% ± 0.95%** | **1.76** / 46.6% | 60.1 / **46.0** / **37.7** / **32.5** |
+| `qwen_only` (`6e`) | 711,620 | 2.5483 ± 0.0157 | 48.28% ± 1.82% | 40.30% ± 1.49% | 51.11% ± 10.18% | 57.14% ± 4.20% | 27.82% ± 1.26% | 1.69 / **47.7%** | 60.3 / 43.3 / 34.2 / 31.1 |
+| `tile_fixed_1line` (`6e`) | 598,532 | 2.6135 ± 0.0244 | 45.29% ± 1.74% | 35.32% ± 2.28% | 53.33% ± 11.55% | 55.56% ± 3.17% | 28.93% ± 0.00% | 1.74 / 44.9% | 62.8 / 44.1 / 35.8 / 31.4 |
+| `tile_tight_1line` (`6e`) | 598,532 | 2.6034 ± 0.0061 | 48.74% ± 1.05% | 36.32% ± 1.72% | 55.56% ± 13.88% | **61.90% ± 1.59%** | 26.45% ± 1.43% | 1.71 / 45.2% | 62.5 / 44.1 / 35.3 / 29.2 |
+| `clip_text` (`6e`) | 598,532 | 2.6440 ± 0.0062 | 45.75% ± 1.44% | 37.31% ± 2.99% | 53.33% ± 11.55% | 54.50% ± 1.83% | 27.82% ± 1.72% | **1.76** / 46.0% | **63.6** / 45.7 / 35.5 / 31.1 |
+
+  All 9 visual checkpoints actively opened their `64-d` gate (`gate_mean = 0.20–0.23`, `gate_std = 0.36–0.38`, `vis_norm_share = 11.5–12.6%`), yet could not replace explicit pairwise orthographic edges under additive GINE (`infix_of_set 50% → 0%`, `anagram_of_set 41.7% → 25–29%`, `suffix_derivation 66.7% → 41.7%`, `rhyme 77.8% → 51–56%`). Also note `SplitStreamVisualNodeGINE` compressed `h_sem` (`256 → 192`), which likely compounded the gap (`clip_text` `vl = 2.6440`). All three visual arms modestly improved NYT Yellow (`62.5–63.6%` vs. `60.1–60.3%`).
+
+### Pairwise Image Comparison Channels Without Orthographic Edges (`no-ortho-6e`, 2026-12-28)
+- Kept full `256-d` `Qwen3-4B` semantic capacity (`StandaloneCandidateGINE`) with zero deterministic orthographic edges (`6` kept channels, `cand_ch=(5,)`), adding purely image-derived pairwise comparisons from `render_tile_tight_crop_1line` (+ `fixed_font_1line`) encoded by frozen `openai/clip-vit-base-patch32` (`7`-column spatial patch tokens, `21,453` exact words, `0` sealed words):
+
+| Arm (`n=3`, seeds `10..12`) | Edge Dim | Params | `val_loss` | Syn `val` (`145`) | Purple Ortho (`67`) | Purple Rhyme (`15`) | Purple Lex (`63`) | NYT `dev-121` | NYT Grp / 1st | NYT Y / G / B / P |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **`base_26e`** *(with 20 ortho)* | 26 | 715,460 | **2.4974 ± 0.0138** | **56.09% ± 0.40%** | **49.75% ± 2.28%** | **77.78% ± 3.85%** | 59.26% ± 0.92% | 30.03% ± 0.95% | 1.76 / 46.6% | 60.1 / 46.0 / **37.7** / 32.5 |
+| `qwen_only` (`6e`) | 6 | 711,620 | 2.5483 ± 0.0157 | 48.28% ± 1.82% | 40.30% ± 1.49% | 51.11% ± 10.18% | 57.14% ± 4.20% | 27.82% ± 1.26% | 1.69 / 47.7% | 60.3 / 43.3 / 34.2 / 31.1 |
+| `node_tile_tight1l` (`6e`) | 6 | 598,532 | 2.6034 ± 0.0061 | 48.74% ± 1.05% | 36.32% ± 1.72% | 55.56% ± 13.88% | **61.90% ± 1.59%** | 26.45% ± 1.43% | 1.71 / 45.2% | **62.5** / 44.1 / 35.3 / 29.2 |
+| `pair_cos1_tight1l` (`7e`) | 7 | 711,812 | 2.5490 ± 0.0297 | 49.66% ± 1.82% | 41.79% ± 1.49% | 60.00% ± 6.67% | 58.73% ± 2.75% | 27.55% ± 1.26% | 1.72 / **48.2%** | 61.7 / 43.5 / 36.1 / 31.1 |
+| **`pair_spatial7_tiles` (`13e`)** | 13 | 712,964 | 2.5294 ± 0.0021 | 50.34% ± 0.69% | 40.80% ± 3.11% | **68.89% ± 3.85%** | 58.20% ± 2.42% | **31.13% ± 1.26%** | **1.79** / 47.1% | 62.3 / **47.1** / 35.3 / **34.4** |
+| `pair_learned16_tight1l` (`22e`) | 22 | 799,636 | 2.5209 ± 0.0398 | 50.11% ± 1.44% | **46.27% ± 2.99%** | 62.22% ± 3.85% | 55.03% ± 1.83% | 22.59% ± 2.08% | 1.54 / 41.0% | 57.3 / 41.3 / 29.2 / 25.9 |
+| `pair_hybrid23_tiles` (`29e`) | 29 | 804,052 | 2.5465 ± 0.0458 | **51.03% ± 3.84%** | 44.78% ± 8.31% | 53.33% ± 6.67% | 58.20% ± 0.92% | 22.87% ± 1.72% | 1.58 / 41.9% | 60.6 / 43.3 / 30.0 / 24.5 |
+
+  - **Parameter-free spatial patches generalize cleanly zero-shot:** All 7 visual channels took ranks `#3–#9` in GINE Layer 2 (`mid 1.947`, `right 1.935`, `bag 1.624`, `cls 1.534`, `fixed1l_cls 1.496`, `crossmax 1.485`, `left 1.316`), lifting `pair_spatial7_tiles` above `base_26e` on NYT `dev-121` (`31.13%` vs. `30.03%`, Purple `34.4%` vs. `32.5%`) and recovering `+17.8 pts` of Purple `rhyme` (`51.1% → 68.9%`).
+  - **Learned pairwise MLPs (`pair_learned16`, `pair_hybrid23`) memorize synthetic patterns:** Both peaked at `u = 900–1500` (`tr ≈ 1.59 / val ≈ 3.23` by `u=3600`), recovering synthetic `purple_ortho_strict` (`46.3% / 44.8%`, `max |r(abs_len_diff)| = 0.248–0.339`, `multiset = 0.228–0.260`, `suffix = 0.226–0.230`) while collapsing on NYT `dev-121` (`22.6% / 22.9%`).
+
+### Quotient-First `360`-Param `7×7` Adapter & Generator–Feature Circularity Audit (`18` runs, 2026-12-28)
+- Subtracted `V_train`-only mean tile-background vectors (`20,488` train words; `‖μ_tight‖=0.809`, `‖μ_fixed‖=0.811`, `mean ‖μ_col‖=0.957`), then evaluated 6 new matched 3-seed arms (`seeds 10..12`, `0` cache misses, `163,825` SQLite rows intact, `1,089` NYT holdout sealed):
+
+| Arm (`n=3`, seeds `10..12`) | Edge Dim | Params | `val_loss` | Syn `val` (`145`) | Purple Ortho (`67`) | Purple Rhyme (`15`) | NYT `dev-121` | NYT Grp / 1st | NYT Y / G / B / P | `final_gap` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|
+| `base_26e` | 26 | 715,460 | 2.4974 ± 0.0138 | 56.09% ± 0.40% | 49.75% ± 2.28% | 77.78% ± 3.85% | 30.03% ± 0.95% | 1.76 / 46.6% | 60.1 / 46.0 / 37.7 / 32.5 | — |
+| `pair_learned16_tight1l` *(88k MLP)* | 22 | 799,636 | 2.5209 ± 0.0398 | 50.11% ± 1.44% | 46.27% ± 2.99% | 62.22% ± 3.85% | 22.59% ± 2.08% | 1.54 / 41.0% | 57.3 / 41.3 / 29.2 / 25.9 | `+2.509` |
+| `stage1_noortho_spatial10` | 16 | 713,540 | 2.4837 ± 0.0164 | 54.02% ± 3.11% | 52.24% ± 3.95% | 71.11% ± 13.88% | 28.65% ± 3.13% | 1.72 / 46.6% | 62.3 / 45.7 / 33.6 / 30.6 | `-0.055` |
+| **`stage2_noortho_quotient8`** *(360p)* | 16 | 713,900 | 2.4383 ± 0.0208 | 55.63% ± 0.40% | 53.23% ± 2.28% | **80.00% ± 0.00%** | **32.51% ± 2.66%** | **1.85** / 46.3% | **63.6** / 47.7 / **38.8** / **35.3** | `-0.053` |
+| `stage3a_corpfree14_only` | 14 | 713,156 | 2.5218 ± 0.0362 | 51.49% ± 1.74% | 43.78% ± 2.28% | 73.33% ± 6.67% | 30.30% ± 1.26% | 1.79 / 46.8% | 61.7 / 45.7 / 37.5 / 33.6 | `-0.053` |
+| `stage3b_corpfree14_spatial10` | 24 | 715,076 | 2.4403 ± 0.0309 | 57.47% ± 1.44% | **57.21% ± 2.28%** | **80.00% ± 6.67%** | 30.03% ± 0.48% | 1.75 / 47.1% | 60.1 / 47.1 / 36.1 / 31.7 | `-0.070` |
+| `stage3c_corpfree14_quotient8` *(360p)* | 24 | 715,436 | **2.4203 ± 0.0219** | 57.24% ± 2.49% | 52.74% ± 2.28% | 75.56% ± 3.85% | 30.30% ± 1.91% | 1.78 / **47.4%** | 61.7 / 47.7 / 35.5 / 33.1 | `-0.059` |
+| **`stage3d_base26_spatial10`** | 36 | 717,380 | 2.4718 ± 0.0203 | **59.31% ± 0.00%** | **57.21% ± 0.86%** | 77.78% ± 7.70% | **32.23% ± 1.43%** | 1.83 / 45.7% | 62.5 / **47.9** / 37.7 / **35.3** | `-0.041` |
+
+- **Quotient-first eliminates overfitting and discovers clean orthographic geometry:** The `360`-param transpose-symmetric `Conv2d(3→8, k=3)` adapter learned `abs_len_diff` (`|r|=0.529`), `common_suffix` (`0.446–0.496`), `LCS` (`0.310–0.329`), and `multiset` (`0.251–0.256`) strictly from the `7×7` centered cosine grid with `final_gap = -0.053` (vs. `+2.509` for `88k`-param `pair_learned16`), pushing `stage2_noortho_quotient8` to **`32.51% ± 2.66%` (`43/37/38`, `1.85g`)** on NYT `dev-121`.
+- **WordNet generator–feature circularity confirmed:** Removing the `12` WordNet-gated orthographic/edit channels (`stage3a_corpfree14_only`) dropped Syn `val` by `-4.60 pts` (`56.09% → 51.49%`) while slightly *improving* NYT `dev-121` (`30.03% → 30.30%`). Adding `Spatial10` back onto `base_26e` (`stage3d`) locked Syn `val` at **`59.31% ± 0.00%`** (`86/145` on all 3 seeds) and lifted NYT `dev-121` to **`32.23% ± 1.43%` (`1.83g`)**.
+
+### 5-Seed Pruned Quotient-First Confirmation & Lock-In (`2026-12-28`)
+
+| Arm (`n=5`, seeds `10..14`) | Edge Dim | Params | `val_loss` | Δ`val_loss` (wins) | Syn `val` (`145`) | Purple Ortho / Rhyme / Anag | NYT `dev-121` | ΔNYT (wins) | NYT Grp / 1st | NYT Y / G / B / P |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `base_26e` | 26 | 715,460 | 2.4961 ± 0.0131 | — | **55.72% ± 0.76%** | 48.7% / **78.7%** / 35.0% | 30.41% ± 1.69% | — | 1.775 / **46.3%** | 60.7 / 45.6 / 38.3 / 32.9 |
+| **`quotient_16e` *(LOCKED)*** | **16** | **713,900** | 2.4435 ± 0.0168 | **-0.0526 (5/5)** | 55.31% ± 0.90% | **51.6%** / **78.7%** / 50.0% | **32.40% ± 1.97%** | **+1.98% (3W/2T/0L)** | **1.858** / 45.8% | **64.5** / 48.3 / 38.2 / **34.9** |
+| `pruned_17e` *(opt-in)* | 17 | 714,092 | **2.4310 ± 0.0177** | **-0.0652 (5/5)** | 54.76% ± 1.15% | 50.7% / 74.7% / **52.5%** | 31.24% ± 1.79% | +0.83% (3W/1T/1L) | 1.838 / 46.0% | 62.6 / **48.4** / **38.7** / 34.0 |
+| `pruned_19e` *(rejected)* | 19 | 714,476 | 2.4428 ± 0.0116 | -0.0533 (5/5) | 55.03% ± 2.09% | 51.3% / **78.7%** / 50.0% | 29.59% ± 4.87% | -0.83% (2/5) | 1.777 / 44.6% | 60.3 / 46.4 / 37.7 / 33.2 |
+
+Locked as first-class `QuotientGridCandidateGINE` (`src/nyt_connections_solver/graph_models.py`) + `VisualQuotientGridComposer` / `PrunedLexicalSubset` (`src/nyt_connections_solver/edge_features/visual_quotient.py`) + `build_pruned_quotient_features` (`src/nyt_connections_solver/graph_features.py`), with canonical 5-seed bundle in `weights/arch-eval/pruned-quotient-locked/` (`5/5` `strict=True`, `visual_centering_vtrain.pt` from `20,488` `full-v1/train` words, `sealed_nyt_1089_status: "UNTESTED_SEALED"`).
+
+Full local artifacts: `experiments/overnight-20261227/{TRACKER.md,REPORT.md,TILE_AUDIT_TRACKER.md,TILE_AUDIT_REPORT.md,tile_forensics.json,tile_multiseed_manifest.json,ORTHO_VISUAL_TRACKER.md,ORTHO_VISUAL_REPORT.md,debiased_tile_probes.json,ortho_visual_manifest.json,PAIRWISE_VISUAL_TRACKER.md,PAIRWISE_VISUAL_REPORT.md,pairwise_visual_manifest.json,pairwise_visual_diagnostics.json,QUOTIENT_INVARIANTS_TRACKER.md,QUOTIENT_INVARIANTS_REPORT.md,quotient_invariants_manifest.json,quotient_invariants_diagnostics.json,PRUNED_LOCKIN_TRACKER.md,PRUNED_LOCKIN_REPORT.md,pruned_lockin_manifest.json,runs/*/,tile_audit_runs/*/,ortho_visual_runs/*/,pairwise_visual_runs/*/,quotient_invariants_runs/*/,pruned_lockin_runs/*/}`.
+
+---
+
 ## Key Takeaways & Next Steps
 
-1. **Best full-solve zero-shot models on NYT `test` (`121`):** `StandaloneCandidateGINE` + `Qwen/Qwen3-Embedding-4B` + `witnesses-26e` (**`33.9%`, `41/121`**, **`1.909g`** with `prob_mass`, **`1.876g` / `55.9%` conversion** with `peel_off_plackett_luce`) and `all-52e-sum16` (**`33.9%`, `41/121`**, `1.884g`).
-2. **Best 1st-guess & Syn `val` model:** `DisjointComplementGINE` (`disj-full-pl`): **`57.2%` (`83/145`, `2.772g`)** on Syn `val` and **`52.9%` (`64/121`)** zero-shot NYT `test` 1st-guess (`30.6%` / `1.860g` full solves for `disj-comb-pl` under `current_board`).
-3. **Where to push next (still keeping NYT strictly held-out):**
-   - **Evaluate our top 4–5 checkpoints on the full `1,210`-puzzle NYT archive** (drops SE from `±4.2 pts` to `±1.3 pts`) and run a quick residual-scale `base + α * delta` sweep on `disj-full-pl` / `disj-comb-pl` (zero retraining).
-   - **Test `witnesses-26e` + `--edge-summary-width 16`**, **Wiktionary `SpecificPhraseCompletions`** (exact 4-word phrase witness overrides), and **`Qwen/Qwen3-Embedding-8B` (`4096-d`)**.
-   - **Later:** targeted high-difficulty / curriculum training (`hard` + `very_hard` + underrepresented `relation_type`s) once architecture and loss settle.
+1. **Best full-solve zero-shot models on NYT `test` (`121`):** `StandaloneCandidateGINE` + `Qwen/Qwen3-Embedding-4B` + `witnesses-26e` (**`33.9%`, `41/121`**, **`1.909g`** with `prob_mass`, **`1.876g` / `55.9%` conversion** with `peel_off_plackett_luce`) and `all-52e-sum16` (**`33.9%`, `41/121`**, `1.884g`), closely followed by `05_diff_mixed_1600` (**`33.1%`, `40/121`**, `1.876g`, `56.9%` conversion).
+2. **Best Syn `val` & 1st-guess models:** `09_vis_rendered_tiles` (**`59.3%`, `86/145`, `2.862g`** on Syn `val`, **`51.2%`**, `62/121` NYT 1st-guess) and `DisjointComplementGINE` (`disj-full-pl`: **`57.2%`**, `83/145`, `2.772g` on Syn `val`, **`52.9%`**, `64/121` zero-shot NYT 1st-guess; `30.6%` / `1.860g` full solves for `disj-comb-pl` under `current_board`).
+3. **Where to push next (keeping the `1,089` non-`test` NYT puzzles strictly sealed for final one-shot eval):**
+   - **Test `clip_tile_image_cosine` edge `26` alone (zero `512-d` visual node residual)** across multiple seeds, since zeroing the visual node residual raised `s10` NYT `dev-121` (`30.6% → 33.1%`) while avoiding synthetic tier-font skew.
+   - **Always compare promising changes across ≥3–5 matched seeds on `pilot-v1/val` + `dev-121`** (`base_26e` 5-seed mean is `30.41% ± 1.69%`, so single-seed `33.9%` was a high draw).
+   - **Test Wiktionary `SpecificPhraseCompletions`** (exact 4-word phrase witness overrides), residual-scale `base + α * delta` on `disj-full-pl`, and **`Qwen/Qwen3-Embedding-8B` (`4096-d`)**.
+   - **Final evaluation only (once frozen):** run the chosen model(s) once on the untouched **`1,089` sealed NYT puzzles** (`exclude split_dates["test"]`).
 
 ## Reproduction Commands & Artifacts
 
@@ -355,6 +546,13 @@ Added `--full-board-only` (`sizes=(4,)` in `make_state_loaders`) to test whether
   - `weights/arch-eval/disjoint-gine-qwen4b-wit26-full-pl/model.pt` (`sha256=e08a01abd68f...`)
   - `weights/arch-eval/rgt-board-qwen4b-15e/model.pt` (`sha256=65fb92ed7bf5...`)
   - `weights/arch-eval/mst-qwen4b-only/model.pt` (`sha256=b2744e464b0a...`)
+- Local edge-baseline decomposition artifacts (ignored by git under `experiments/edge-baselines/`):
+  - `experiments/edge-baselines/report.md` (standalone Section 7 snapshot)
+  - `experiments/edge-baselines/subagent1_heuristics/{run_heuristics.py,results.json}`
+  - `experiments/edge-baselines/subagent2_exact_partition/{run_exact_partition.py,results.json}`
+  - `experiments/edge-baselines/subagent3_edge_only_ml/{run_edge_only_ml.py,results.json,*.pt}`
+- Local overnight 12-run suite artifacts (ignored by git under `experiments/overnight-20261227/`):
+  - `experiments/overnight-20261227/{TRACKER.md,REPORT.md,results_manifest.json,run_overnight.py,runs/*/}`
 - Commands:
   ```bash
   # StandaloneCandidateGINE + Qwen3-Embedding-4B (hybrid 36/36 CUDA layers)
@@ -490,4 +688,12 @@ Added `--full-board-only` (`sizes=(4,)` in `make_state_loaders`) to test whether
     --eval-val-games --eval-nyt-split test \
     --batch-size 16 --updates 6000 --eval-every 300 \
     --output-dir weights/arch-eval/gine-qwen4b-wit26-pl-4gonly
+
+  # Deterministic vs. edge-only ML decomposition (DummyNodeFeatures dim=1, --cache-only)
+  nix develop -c uv run python experiments/edge-baselines/subagent1_heuristics/run_heuristics.py
+  nix develop -c uv run python experiments/edge-baselines/subagent2_exact_partition/run_exact_partition.py
+  nix develop -c uv run python experiments/edge-baselines/subagent3_edge_only_ml/run_edge_only_ml.py
+
+  # Overnight 12-run exploration suite (resumable via per-run done.json + live TRACKER.md)
+  nix develop -c uv run python experiments/overnight-20261227/run_overnight.py
   ```
